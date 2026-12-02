@@ -52,6 +52,9 @@
 
 | 优先级 | 状态 | 问题描述与明确要求 | 涉及端 | 备注 |
 |---|---|---|---|---|
+| **P0** | 🟢 已修复（待 macOS / Linux 实机复测） | **Windows 拖拽与拖放换肤卡顿/掉帧**：`WM_INPUT` 此前无条件将 `nextFrameTime` 压回 `now`，导致高回报率鼠标拖拽时触发 200-350Hz 无节流重绘与 `SetWindowPos`/`UpdateLayeredWindow` 争抢；默认 15.6ms 系统定时器粒度导致帧间隔在 3–30.7ms 之间剧烈抖动；`RenderedPoseSnapshot` 缺少拎起/摆动状态；`drawSwapCat` 换肤淡出每帧分配新位图并使用慢速 `CompositingQualityHighQuality`。现已改为 60Hz 保底唤醒 `wakeFrameLoop`、活跃期按需启用 `timeBeginPeriod(1)`（空闲自动释放）、合并 `WM_MOUSEMOVE` 位移并在渲染帧通过 `UpdateLayeredWindow` 原子移动+提交、补齐三端与 `dt` 无关的拖拽惯性衰减、缓存换肤离屏层并补齐 Windows / Linux 拎起脏区校验。 | macOS / Windows / Linux | 已通过 Windows MSVC 构建、实机帧率/皮肤切换基准与 Win32 原子定位/回归测试；macOS / Linux 待实机验收 |
+| **P0** | 🟢 已修复（待 macOS / Linux 实机复测） | **多屏无法将小猫拖到其他显示器**：Windows 在不同 DPI 多屏跨屏拖拽时 `WM_DPICHANGED` 调用 `applyWindowScaleAndPosition` 读回旧屏 `settings.posX/posY` 导致瞬间弹回原屏；同步补齐 macOS `OverlayWindow.constrainFrameRect` 放行与 `didChangeScreenParametersNotification` 热插拔恢复、Linux `monitors-changed` 恢复与纯 Wayland `gtk_window_begin_move_drag` 回退，以及三端按实际连接显示器矩形校验可见性与按桌宠所在屏判断全屏自动隐藏。 | macOS / Windows / Linux | 已通过 Windows MSVC 编译、C++/JS/Python rig 与格式回归及 Win32 `WM_DPICHANGED`/多屏单元测试；macOS 与 Linux 待实机构建验收 |
+| **P2** | 🟢 已完成（待 macOS / Linux 实机复测） | **胖嘟嘟眯眼黑猫皮肤（`skins/chubbyBlack.kurocat`）+ 偶尔自发打哈欠**：四端皮肤格式新增 `shape.eyeSquint`（`0..0.65`）支持自然水平眯眼，附带参考 `skins/black.kurocat` 制作的 `skins/chubbyBlack.kurocat`；三端物理新增清醒放松状态下的偶尔自发打哈欠（约 18-34s 首次、之后 38-75s 间隔，轻微抬头与伸展，键鼠交互即时打断，同步补齐 Windows / Linux 帧率与脏区重绘）。 | macOS / Windows / Linux / 官网 | 已通过 Windows MSVC 构建、`parse_test`、`rules_test.mjs`、`rig_test` 与 GDI+ 实机渲染对比验证 |
 | **P2** | ✅ **已完成** | **README 与官网赞赏入口**：三语 README 加入赞赏码，官网中英文导航复用赞赏弹窗，图片宽度 260px。 | 文档 / 官网 | 使用作者提供的微信赞赏码 |
 | **P1** | 🟢 已纳入 v1.7.0（待 Windows 实机复测） | **Windows 单次按键重复键帽（#75）**：按设备和来源隔离持键，关联跨源手势，释放后 Async 防重触发，清理拔除设备。 | Windows | PR [#88](https://github.com/chanke17/KuroCat/pull/88)；macOS C++17 回归、项目检查及构建、MinGW 编译通过；Windows 11 26H2 实机验证待完成 |
 | **P0** | ✅ **已发布（v1.7.0）** | **macOS 使用键盘改键工具（如 Karabiner-Elements）时运行 1–2 小时后卡死**：部分键盘被独占导致 `IOHIDManagerOpen` 报错，`tryStartHID()` 每 1.5 秒新建管理器并泄漏内核 HID 连接。现复用同一个管理器，仅权限被拒视为失败。 | macOS | PR [#87](https://github.com/chanke17/KuroCat/pull/87)；Windows / Linux 无同类问题 |
@@ -90,6 +93,16 @@
 
 ### `v1.7.1`（2026-12-02）
 
+- **拖拽跟手流畅度与拖放换肤帧率修复（三端同步）**：
+  - **Windows（`windows/src/main.cpp`、`windows/src/CatRenderer.hpp`）**：修复 `WM_INPUT` / `WM_HOOK_KEY_EVENT` 绕过 60Hz 帧间隔造成高回报率鼠标拖拽时 200-350Hz 刷帧与 CPU 争抢的问题（新增 `wakeFrameLoop` 仅在空闲唤醒时提前帧时刻）；活跃帧率（>= 30Hz）按需启用 `timeBeginPeriod(1)` 消除 Windows 默认 15.6ms 定时器造成的 3–30.7ms 帧抖动并在空闲/退出时自动释放；`WM_MOUSEMOVE` 合并位移不再在消息队列排空循环内高频同步调用 `SetWindowPos`，渲染帧通过 `UpdateLayeredWindow` 原子提交位置与画面，帧间通过单次 `flushPendingDragMove` 保持高刷屏跟手；补齐 `RenderedPoseSnapshot` 与 `desiredFrameInterval` 对拎起/摆动/落地回弹状态的追踪；`drawSwapCat` 改用复用缓存离屏位图与 `CompositingQualityHighSpeed` 消除拖放 `.kurocat` 换肤淡出掉帧。
+  - **三端拖拽惯性帧率无关化（`windows/src/CatPhysics.hpp`、`Sources/CatPhysics.swift`、`linux/src/CatPhysics.hpp`）**：拖拽速度平滑与松手衰减改为基于 `dt` 的指数形式（60Hz 下与原系数严格等价），避免不同刷新率或帧间隔波动下摆动抽搐；同步补齐 `linux/src/main.cpp` 拎起回弹期脏区判定。
+- **胖嘟嘟眯眼黑猫皮肤与偶尔自发打哈欠**：
+  - **四端皮肤格式新增 `shape.eyeSquint`（`0..0.65`，默认 `0`）**：同步更新 `shared/SkinSpec.hpp`、`Sources/CatPhysics.swift`、`homepage/pet/spec.js` 与四端 `drawEye3D`（Windows / macOS / Linux / 官网 JS），支持自然水平眯眼与瞳孔居中偏移（狩猎/拎起时顺滑睁大，默认值 `0` 与旧皮肤像素完全一致）；基于 `skins/black.kurocat` 新增 `skins/chubbyBlack.kurocat`（圆润胖体型 + 眯眼）。
+  - **三端偶尔自发打哈欠**：`windows/src/CatPhysics.hpp`、`Sources/CatPhysics.swift`、`linux/src/CatPhysics.hpp` 在保留睡前 42s 哈欠的基础上，新增清醒放松时的偶尔自发打哈欠（首次约 18-34s，之后随机 38-75s；配合轻微抬头、耳后放松与轻度伸展，普通鼠标微移不打断，按键/点击/拖拽/抚摸/狩猎/生气立即退出；macOS 脚本化测试帧跳过随机触发保持确定性），并同步补齐 Windows / Linux 哈欠期间的帧率提升与 `RenderedPoseSnapshot` 脏区检测。
+- **三端多显示器跨屏拖拽与热插拔修复**：
+  - **Windows（`windows/src/main.cpp`）**：修复不同 DPI 多屏拖拽时 `WM_DPICHANGED` 调用 `applyWindowScaleAndPosition` 读取旧屏 `settings.posX/posY` 将小猫瞬间弹回原屏的问题；无边框桌宠/透明捕获（`obsCaptureMode != 2`）在 `WM_DPICHANGED` 时保持当前位置不回弹，绿幕原生边框模式（`obsCaptureMode == 2`）按新 DPI 仅重算外框尺寸并遵循系统建议坐标/原地缩放，同时兼容 `Win+Shift+方向键` 移屏位置同步；`applyWindowScaleAndPosition` 改为通过 `EnumDisplayMonitors` 校验实际连接屏幕可见区域；`isForegroundFullscreen` 区分全屏窗口是否覆盖桌宠所在屏幕，避免另一屏全屏误隐藏桌宠。
+  - **macOS（`Sources/OverlayWindow.swift`、`Sources/AppDelegate.swift`）**：`OverlayWindow` 重写 `constrainFrameRect(_:to:)` 放行跨屏（含上下叠放跨越主菜单栏）自由拖拽与缩放；监听 `NSApplication.didChangeScreenParametersNotification` 在显示器热插拔时自动迁回可见屏或恢复已保存外接屏位置；`isOtherAppFullscreen` 仅当全屏应用覆盖桌宠当前所在显示器时自动隐藏。
+  - **Linux（`linux/src/main.cpp`）**：新增按实际 `GdkMonitor` 矩形校验可见区域与 `monitors-changed` 热插拔位置恢复；纯 Wayland 会话回退至 `gtk_window_begin_move_drag` 由合成器接管跨屏拖动；X11 `isOtherWindowFullscreen` 增加按桌宠所在显示器判定（带 `gdk_x11_display_error_trap` 保护）。
 - **专属音乐软件耳机检测重构（不再被自身呼噜/敲击音误触发）**：三端取消「全局声卡有声音即戴耳机」兜底，改为严格识别可信音乐播放器（网易云音乐、Apple Music、QQ 音乐、Spotify、酷狗、酷我、汽水音乐、YouTube Music 桌面端、Tidal、洛雪音乐、foobar2000、IINA、VLC 等）且排除 KuroCat 自身与浏览器/通讯软件：
   - macOS 14.2+ 使用 CoreAudio Process Object API（`prs#`/`ppid`/`pbid`/`piro`，零权限弹窗）逐进程校验 bundle ID（含 `.helper` 子进程）并辅以 `DistributedNotificationCenter` 暂停态否决；macOS 11–14.1 仅使用被动播放通知。
   - Windows WASAPI 逐 Session 校验 `GetProcessId()`（排除自身、系统音与 `AUDCLNT_S_NO_SINGLE_PROCESS`）匹配 `shared/MusicPlayers.hpp` 进程白名单并仅核对该 Session 音量峰值，移除 `endpointAudible` 兜底。

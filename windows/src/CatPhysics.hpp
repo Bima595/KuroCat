@@ -536,7 +536,9 @@ public:
     float yawnAmount = 0.0f;
     float yawnTimer_ = 0.0f;
     bool isYawning_ = false;
+    bool isCasualYawn_ = false;
     bool hasYawnedThisIdle_ = false;
+    float nextCasualYawnTime_ = randRange(18.0f, 34.0f);
 
     float effectiveEyeClosure() const {
         float petClose = std::max(petHeadIntensity, petBodyIntensity * 0.62f);
@@ -634,6 +636,7 @@ public:
             pupilScale.target = 1.16f;
         }
         sleepiness = 0.0f;
+        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
 
         if (settings.showKeyBadges) {
             spawnFloatingKeycap(badgeLabel.empty() ? keyBadgeLabel(key) : badgeLabel, pt, now);
@@ -642,6 +645,7 @@ public:
 
     void triggerMouseClick(int button, bool isDown, const CatSettings& settings, bool douniSkin = false) {
         sleepiness = 0.0f;
+        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
         if (isDown) {
             double now = nowSeconds();
             if (douniSkin) {
@@ -699,6 +703,7 @@ public:
             scruffDragAccumX_ += dragDx;
             scruffDragAccumY_ += dragDy;
             sleepiness = 0.0f;
+        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
             dizzyTimer_ = 0.0f;
             fastMouseDuration_ = 0.0f;
         } else {
@@ -775,6 +780,7 @@ public:
         double now = nowSeconds();
         lastPetTime_ = now;
         sleepiness = 0.0f;
+        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
 
         float energy = std::min(delta / 26.0f, 0.35f);
         if (isHead) {
@@ -825,21 +831,43 @@ public:
             }
         }
 
-        // 2. Sleepy idle detection (+ cute yawn right before drifting off to sleep!)
+        // 2. Sleepy idle detection + occasional spontaneous yawn while relaxed
         if (gamepadConnected() && (!hadGamepad || gamepad.keys || std::abs(gamepad.x)+std::abs(gamepad.y) > 0.04f)) {
             lastGamepadActivity = now;
         }
         hadGamepad = gamepadConnected();
         double lastAny = std::max({engine.lastKeyActivityTime,engine.lastMouseMoveTime,lastPetTime_,lastGamepadActivity});
         double idleSec = !settings.alwaysHunt && lastAny > 0.0 ? (now - lastAny) : 0.0;
+        const bool anyMouseBtn = engine.leftMouseDown || engine.rightMouseDown || engine.otherMouseDown;
+        const bool recentTyping = !activeKeys.empty() || (engine.lastKeyActivityTime > 0.0 && (now - engine.lastKeyActivityTime) < 3.5);
+        const bool busyMood = isScruffDragging_ || anyMouseBtn || settings.alwaysHunt
+            || sleepiness >= 0.25f || angerIntensity.value >= 0.10f
+            || dizzyTimer_ > 0.0f || scruffDizzyTimer_ > 0.0f
+            || huntIntensity.value >= 0.25f || petHeadIntensity >= 0.20f || petBodyIntensity >= 0.20f
+            || gamepad.keys != 0;
         if (activeKeys.empty() && idleSec > 42.0 && !isYawning_ && !hasYawnedThisIdle_) {
             isYawning_ = true;
+            isCasualYawn_ = false;
             hasYawnedThisIdle_ = true;
             yawnTimer_ = 0.0f;
+            nextCasualYawnTime_ = time + randRange(38.0f, 75.0f);
+        } else if (!isYawning_ && !recentTyping && !busyMood && time >= nextCasualYawnTime_) {
+            isYawning_ = true;
+            isCasualYawn_ = true;
+            yawnTimer_ = 0.0f;
+            nextCasualYawnTime_ = time + randRange(38.0f, 75.0f);
         }
-        if (!activeKeys.empty() || idleSec < 5.0) {
-            isYawning_ = false;
+        if (idleSec < 5.0) {
             hasYawnedThisIdle_ = false;
+        }
+        const bool cancelCasualYawn = !activeKeys.empty() || anyMouseBtn || isScruffDragging_
+            || angerIntensity.value >= 0.20f || dizzyTimer_ > 0.0f || scruffDizzyTimer_ > 0.0f
+            || huntIntensity.value >= 0.45f || petHeadIntensity >= 0.35f || petBodyIntensity >= 0.35f
+            || gamepad.keys != 0;
+        if ((!isCasualYawn_ && (!activeKeys.empty() || idleSec < 5.0)) ||
+            (isCasualYawn_ && cancelCasualYawn)) {
+            isYawning_ = false;
+            isCasualYawn_ = false;
             yawnAmount = std::max(0.0f, yawnAmount - dt * 6.0f);
         } else if (isYawning_) {
             yawnTimer_ += dt;
@@ -854,6 +882,7 @@ public:
             } else {
                 yawnAmount = 0.0f;
                 isYawning_ = false;
+                isCasualYawn_ = false;
             }
         } else {
             yawnAmount = std::max(0.0f, yawnAmount - dt * 4.0f);
@@ -883,6 +912,7 @@ public:
             float boost = std::min(1.0f, (mouseSpeed - 1500.0f) / 1800.0f);
             huntIntensity.target = std::min(1.0f, huntIntensity.target + (0.40f + boost * 1.25f) * dt);
             sleepiness = 0.0f;
+        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
         } else {
             huntIntensity.target = std::max(0.0f, huntIntensity.target - dt * 1.15f);
         }
@@ -896,6 +926,7 @@ public:
                 fastMouseDuration_ = 0.0f;
                 huntIntensity.target = 0.0f;
                 sleepiness = 0.0f;
+        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
             }
         } else if (dizzyTimer_ <= 0.0f) {
             fastMouseDuration_ = std::max(0.0f, fastMouseDuration_ - dt * 1.5f);
@@ -921,13 +952,15 @@ public:
         if (isScruffDragging_) {
             scruffHoldTime += dt;
             scruffDropTimer = 0.0f;
-            float frameScale = (1.0f / 60.0f) / std::max(dt, 1.0f / 120.0f);
+            float frameScale = (1.0f / 60.0f) / std::max(dt, 1.0f / 240.0f);
             float instDx = scruffDragAccumX_ * frameScale;
             float instDy = scruffDragAccumY_ * frameScale;
             scruffDragAccumX_ = 0.0f;
             scruffDragAccumY_ = 0.0f;
-            scruffDragDx_ = scruffDragDx_ * 0.52f + instDx * 0.85f;
-            scruffDragDy_ = scruffDragDy_ * 0.52f + instDy * 0.85f;
+            float dragAlpha = 1.0f - std::pow(0.52f, dt * 60.0f);
+            constexpr float kDragGain = 0.85f / 0.48f;
+            scruffDragDx_ += (instDx * kDragGain - scruffDragDx_) * dragAlpha;
+            scruffDragDy_ += (instDy * kDragGain - scruffDragDy_) * dragAlpha;
 
             float shakeSpeed = std::hypot(instDx, instDy);
             if (shakeSpeed > 9.0f) {
@@ -952,8 +985,9 @@ public:
             scruffDropTimer = std::max(0.0f, scruffDropTimer - dt);
             if (scruffDrag.value < 0.02f) scruffHoldTime = 0.0f;
             if (scruffDrag.value < 0.005f) scruffStartedHoldingPen = false;
-            scruffDragDx_ *= 0.80f;
-            scruffDragDy_ *= 0.80f;
+            float releaseDecay = std::pow(0.80f, dt * 60.0f);
+            scruffDragDx_ *= releaseDecay;
+            scruffDragDy_ *= releaseDecay;
             scruffShakeDuration = 0.0f;
         }
         if (scruffDizzyTimer_ > 0.0f) {
@@ -1318,11 +1352,11 @@ public:
         }
         bodyShiftX.target = std::clamp(targetShiftX, -16.0f, 16.0f);
         bodyTilt.target = std::clamp(targetBodyTilt, -0.12f, 0.12f) + scruffSwing.value * scruff;
-        bodySquash.target = 1.0f - hunt * 0.11f + scruff * 0.16f;
+        bodySquash.target = 1.0f - hunt * 0.11f + scruff * 0.16f + yawnAmount * 0.045f;
         headOffsetY.target = ((leftPawTyping || rightPawTyping) ? 3.5f : (sleepiness * 5.0f * (1.0f - classicSleepBlend) + hunt * 10.5f))
             - scruff * 10.0f;
         earFold.target = std::max(petHeadIntensity * 0.7f, petBodyIntensity * 0.45f) + sleepiness * 0.25f * (1.0f - 0.45f * classicSleepBlend) - hunt * 0.18f
-            + scruff * 0.35f + anger * 0.45f + dizzy * 0.35f;
+            + scruff * 0.35f + anger * 0.45f + dizzy * 0.35f + yawnAmount * 0.22f;
         earTwitch.target = 0.0f;
 
         bodyShiftX.step(dt, 140.0f, 18.0f);
@@ -1397,7 +1431,7 @@ public:
             headPitch.target = 0.45f * sleepiness * (1.0f - 0.35f * classicSleepBlend);
         } else {
             headYaw.target = std::clamp(lookX, -1.0f, 1.0f);
-            headPitch.target = std::clamp(lookY + musicNod, -1.0f, 1.0f);
+            headPitch.target = std::clamp(lookY + musicNod - yawnAmount * 0.24f, -1.0f, 1.0f);
         }
         float headStiff = 88.0f + hunt * 75.0f;
         float headDamp  = 14.5f + hunt * 4.5f;

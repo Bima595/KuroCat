@@ -5037,12 +5037,14 @@ enum CatRenderer {
         let hunt = max(0, min(1, max(physics.huntIntensity.value, scruffWide * 0.94)))
 
         // Subtle feline eye angle (straightens slightly when wide-eyed hunting!)
-        ctx.rotate(by: sign * (0.06 * (1.0 - hunt * 0.6)))
+        let squint = max(0, min(0.65, skin.shape.eyeSquint))
+        let activeSquint = squint * (1.0 - hunt * 0.72)
+        ctx.rotate(by: sign * (0.06 * (1.0 - activeSquint * 0.55) * (1.0 - hunt * 0.6)))
 
         // Eyes grow rounder & slightly larger in full hunting focus!
         let isSiameseEye = build(skin).sleekEyes && siameseBlue
-        let rx: CGFloat = (isSiameseEye ? 11.4 + hunt * 1.3 : 12.0 + hunt * 1.1)
-        let ry: CGFloat = (isSiameseEye ? 9.8 + hunt * 2.0 : 10.8 + hunt * 1.8)
+        let rx: CGFloat = (isSiameseEye ? 11.4 + hunt * 1.3 : 12.0 + hunt * 1.1) * (1.0 + activeSquint * 0.10)
+        let ry: CGFloat = (isSiameseEye ? 9.8 + hunt * 2.0 : 10.8 + hunt * 1.8) * (1.0 - activeSquint * 0.36)
         let eyeRect = CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2)
 
         // Clip to the visible opening before painting any iris/pupil pixels.
@@ -5051,7 +5053,9 @@ enum CatRenderer {
         ctx.addEllipse(in: eyeRect)
         ctx.clip()
 
-        let closure = max(0, min(1, max(physics.effectiveEyeClosure, scruffStartle * 0.44)))
+        let baseClosure = max(0, min(1, max(physics.effectiveEyeClosure, scruffStartle * 0.44)))
+        let squintLid = activeSquint * 0.56
+        let closure = squintLid + (1.0 - squintLid) * baseClosure
         if closure >= 1 {
             ctx.restoreGState()
             ctx.restoreGState()
@@ -5088,7 +5092,7 @@ enum CatRenderer {
         }
         let gaze = physics.eyeGaze.point
         let px = gaze.x * (4.2 - hunt * 1.2)
-        let py = gaze.y * (3.6 - hunt * 1.0)
+        let py = gaze.y * (3.6 - hunt * 1.0) + squintLid * ry * 0.55
         let irisTex = skin.partTexture(isLeft ? "leftIris" : "rightIris")
         let hidePupilOpt = skin.partTextureOptions.hideDefaultPupil
         if let it = irisTex {

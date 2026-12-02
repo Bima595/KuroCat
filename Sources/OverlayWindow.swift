@@ -887,6 +887,12 @@ final class OverlayWindow: NSPanel {
         contentView = catView
     }
 
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        // Keep dragging and resizing unconstrained across multi-monitor layouts
+        // (including displays stacked vertically above the primary menu bar).
+        return frameRect
+    }
+
     func applyOBSMode() {
         let mode = CatSettings.shared.obsCaptureMode
         let hideDesktop = (mode > 0 && CatSettings.shared.obsHideDesktop)
@@ -948,6 +954,32 @@ final class OverlayWindow: NSPanel {
         UserDefaults.standard.set(Double(origin.y), forKey: "KuroCat.PosY")
     }
 
+    /// Reconciles the window position after monitors are connected, disconnected, or rearranged.
+    /// Restores the saved multi-monitor position if its display returned, or temporarily relocates
+    /// the cat onto a visible screen without overwriting saved coordinates if its display vanished.
+    func reconcileDisplayChange() {
+        guard !catView.isDraggingOrResizing else { return }
+        let s = CatSettings.shared
+        guard !(s.obsCaptureMode > 0 && s.obsHideDesktop) else { return }
+        let d = UserDefaults.standard
+        if d.object(forKey: "KuroCat.PosX") != nil && d.object(forKey: "KuroCat.PosY") != nil {
+            let saved = CGPoint(x: CGFloat(d.double(forKey: "KuroCat.PosX")),
+                                y: CGFloat(d.double(forKey: "KuroCat.PosY")))
+            let savedRect = CGRect(origin: saved, size: frame.size)
+            if OverlayWindow.isRectVisibleOnAnyScreen(savedRect) {
+                if abs(frame.origin.x - saved.x) > 0.5 || abs(frame.origin.y - saved.y) > 0.5 {
+                    setFrameOrigin(saved)
+                    catView.needsDisplay = true
+                }
+                return
+            }
+        }
+        if !OverlayWindow.isRectVisibleOnAnyScreen(frame) {
+            setFrameOrigin(OverlayWindow.defaultOrigin(for: frame.size))
+            catView.needsDisplay = true
+        }
+    }
+
     /// Frame the physics engine should treat as the cat's actual drawing area
     /// (the window is taller than the cat canvas because of the toast headroom).
     var physicsFrameInScreen: CGRect {
@@ -955,6 +987,15 @@ final class OverlayWindow: NSPanel {
         var f = frame
         f.size.height -= CatCanvasView.contentTopInset * scale
         return f
+    }
+
+    private static func isRectVisibleOnAnyScreen(_ rect: CGRect, minOverlap: CGFloat = 40) -> Bool {
+        let reqW = min(minOverlap, max(1, rect.width))
+        let reqH = min(minOverlap, max(1, rect.height))
+        return NSScreen.screens.contains { screen in
+            let inter = screen.frame.intersection(rect)
+            return !inter.isNull && inter.width >= reqW && inter.height >= reqH
+        }
     }
 
     private static func initialOrigin(for size: CGSize) -> CGPoint {
@@ -965,7 +1006,7 @@ final class OverlayWindow: NSPanel {
             let saved = CGPoint(x: x, y: y)
             // Ensure saved origin is still on a connected display
             let rect = CGRect(origin: saved, size: size)
-            if NSScreen.screens.contains(where: { $0.frame.intersects(rect) }) {
+            if isRectVisibleOnAnyScreen(rect) {
                 return saved
             }
         }
@@ -973,7 +1014,7 @@ final class OverlayWindow: NSPanel {
     }
 
     private static func defaultOrigin(for size: CGSize) -> CGPoint {
-        let screen = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         return CGPoint(
             x: screen.maxX - size.width - 28,
             y: screen.minY + 18

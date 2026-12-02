@@ -120,6 +120,7 @@ public:
         std::unordered_map<uint32_t, std::unique_ptr<Gdiplus::SolidBrush>> brushes;
         std::unordered_map<uint64_t, std::unique_ptr<Gdiplus::Pen>> pens;
         std::unordered_map<uint64_t, std::unique_ptr<Gdiplus::Bitmap>> scratchBitmaps;
+        std::unordered_map<uint64_t, std::unique_ptr<Gdiplus::Bitmap>> swapScratchBitmaps;
         std::unordered_map<std::string, std::unique_ptr<Gdiplus::Bitmap>> bakedCoatTextures;
         std::unordered_map<std::string, std::unique_ptr<Gdiplus::Bitmap>> partHeadDomeCache;
         std::vector<std::string> partHeadDomeOrder;
@@ -145,6 +146,7 @@ public:
         pool.brushes.clear();
         pool.pens.clear();
         pool.scratchBitmaps.clear();
+        pool.swapScratchBitmaps.clear();
         pool.bakedCoatTextures.clear();
         pool.partHeadDomeCache.clear();
         pool.partHeadDomeOrder.clear();
@@ -213,6 +215,20 @@ public:
         auto it = bmps.find(key);
         if (it != bmps.end()) return it->second.get();
         if (bmps.size() >= 16) bmps.clear();
+        auto b = std::make_unique<Gdiplus::Bitmap>(w, h, PixelFormat32bppPARGB);
+        if (b->GetLastStatus() != Gdiplus::Ok) return nullptr;
+        Gdiplus::Bitmap* ptr = b.get();
+        bmps.emplace(key, std::move(b));
+        return ptr;
+    }
+
+    static Gdiplus::Bitmap* cachedSwapScratchBitmap(int w, int h) {
+        auto& bmps = cachePool().swapScratchBitmaps;
+        uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(w)) << 32) |
+                       static_cast<uint32_t>(h);
+        auto it = bmps.find(key);
+        if (it != bmps.end()) return it->second.get();
+        if (bmps.size() >= 4) bmps.clear();
         auto b = std::make_unique<Gdiplus::Bitmap>(w, h, PixelFormat32bppPARGB);
         if (b->GetLastStatus() != Gdiplus::Ok) return nullptr;
         Gdiplus::Bitmap* ptr = b.get();
@@ -673,7 +689,7 @@ public:
             g.Restore(st);
             return;
         }
-        // Fade through a private layer: cachedScratchBitmap() may be reused by the cat drawing itself.
+        // Fade through a dedicated cached swap layer (separate from cachedScratchBitmap() which cat drawing uses).
         constexpr float pad = 60.0f;
         const float x = -pad, y = -pad, w = CatPhysics::CanvasWidth + pad * 2.0f, h = CatPhysics::CanvasHeight + pad * 2.0f;
         Matrix mat;
@@ -683,19 +699,20 @@ public:
         float ss = std::clamp(std::max(std::hypot(m[0], m[1]), std::hypot(m[2], m[3])), 0.35f, 3.0f);
         int bw = std::max(1, (int)std::ceil(w * ss));
         int bh = std::max(1, (int)std::ceil(h * ss));
-        Bitmap layer(bw, bh, PixelFormat32bppPARGB);
-        if (layer.GetLastStatus() != Ok) {
+        Bitmap* layerPtr = cachedSwapScratchBitmap(bw, bh);
+        if (!layerPtr || layerPtr->GetLastStatus() != Ok) {
             drawStandardCatAndEffects(g, physics, settings, skin, false);
             g.Restore(st);
             return;
         }
+        Bitmap& layer = *layerPtr;
         {
             Graphics lg(&layer);
             lg.Clear(Color(0, 0, 0, 0));
             lg.SetSmoothingMode(SmoothingModeHighQuality);
             lg.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-            lg.SetCompositingQuality(CompositingQualityHighQuality);
-            lg.SetInterpolationMode(g.GetInterpolationMode());
+            lg.SetCompositingQuality(CompositingQualityHighSpeed);
+            lg.SetInterpolationMode(InterpolationModeBilinear);
             lg.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
             lg.ScaleTransform((float)bw / w, (float)bh / h);
             lg.TranslateTransform(-x, -y);
@@ -3397,14 +3414,18 @@ private:
         }
 
         float hunt = std::clamp(std::max(physics.huntIntensity.value, scruffWide * 0.94f), 0.0f, 1.0f);
-        g.RotateTransform(sign * (0.06f * (1.0f - hunt * 0.6f)) * RadToDeg);
+        float squint = std::clamp(skin.shape.eyeSquint, 0.0f, 0.65f);
+        float activeSquint = squint * (1.0f - hunt * 0.72f);
+        g.RotateTransform(sign * (0.06f * (1.0f - activeSquint * 0.55f) * (1.0f - hunt * 0.6f)) * RadToDeg);
 
         bool siameseBlue = !customIris && eyeTheme == EyeColorTheme::SiameseBlue;
         bool isSiameseEye = buildOf(skin).sleekEyes && siameseBlue;
-        float rx = isSiameseEye ? (11.4f + hunt * 1.3f) : (12.0f + hunt * 1.1f);
-        float ry = isSiameseEye ? (9.8f + hunt * 2.0f) : (10.8f + hunt * 1.8f);
+        float rx = (isSiameseEye ? (11.4f + hunt * 1.3f) : (12.0f + hunt * 1.1f)) * (1.0f + activeSquint * 0.10f);
+        float ry = (isSiameseEye ? (9.8f + hunt * 2.0f) : (10.8f + hunt * 1.8f)) * (1.0f - activeSquint * 0.36f);
 
-        float closure = std::clamp(std::max(physics.effectiveEyeClosure(), scruffStartle * 0.44f), 0.0f, 1.0f);
+        float baseClosure = std::clamp(std::max(physics.effectiveEyeClosure(), scruffStartle * 0.44f), 0.0f, 1.0f);
+        float squintLid = activeSquint * 0.56f;
+        float closure = squintLid + (1.0f - squintLid) * baseClosure;
         if (closure >= 1.0f) {
             g.Restore(st);
             return;
@@ -3472,7 +3493,7 @@ private:
 
             Pt gaze = physics.eyeGaze.point();
             float px = gaze.x * (4.2f - hunt * 1.2f);
-            float py = gaze.y * (3.6f - hunt * 1.0f);
+            float py = gaze.y * (3.6f - hunt * 1.0f) + squintLid * ry * 0.55f;
             const SkinPartTexture* irisTex = skin.partTexture(isLeft ? "leftIris" : "rightIris");
             bool hidePupilOpt = skin.partTextureOptions.hideDefaultPupil;
             if (irisTex) {

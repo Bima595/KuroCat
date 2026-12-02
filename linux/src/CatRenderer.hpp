@@ -3489,12 +3489,14 @@ private:
         }
 
         double hunt = std::clamp(std::max((double)physics.huntIntensity.value, scruffWide * 0.94), 0.0, 1.0);
-        cairo_rotate(cr, sign * (0.06 * (1.0 - hunt * 0.6)));
+        double squint = std::clamp((double)skin.shape.eyeSquint, 0.0, 0.65);
+        double activeSquint = squint * (1.0 - hunt * 0.72);
+        cairo_rotate(cr, sign * (0.06 * (1.0 - activeSquint * 0.55) * (1.0 - hunt * 0.6)));
 
         bool siameseBlue = !customIris && eyeTheme == EyeColorTheme::SiameseBlue;
         bool isSiameseEye = buildOf(skin).sleekEyes && siameseBlue;
-        double rx = isSiameseEye ? (11.4 + hunt * 1.3) : (12.0 + hunt * 1.1);
-        double ry = isSiameseEye ? (9.8 + hunt * 2.0) : (10.8 + hunt * 1.8);
+        double rx = (isSiameseEye ? (11.4 + hunt * 1.3) : (12.0 + hunt * 1.1)) * (1.0 + activeSquint * 0.10);
+        double ry = (isSiameseEye ? (9.8 + hunt * 2.0) : (10.8 + hunt * 1.8)) * (1.0 - activeSquint * 0.36);
 
         cairo_save(cr);
         cairo_new_path(cr);
@@ -3502,7 +3504,9 @@ private:
         cairo_clip(cr);
 
         // Clip the opening before drawing; never repaint the face through the oval.
-        double closure = std::clamp(std::max((double)physics.effectiveEyeClosure(), scruffStartle * 0.44), 0.0, 1.0);
+        double baseClosure = std::clamp(std::max((double)physics.effectiveEyeClosure(), scruffStartle * 0.44), 0.0, 1.0);
+        double squintLid = activeSquint * 0.56;
+        double closure = squintLid + (1.0 - squintLid) * baseClosure;
         if (closure >= 1.0) {
             cairo_restore(cr);
             cairo_restore(cr);
@@ -3544,7 +3548,7 @@ private:
 
         Pt gaze = physics.eyeGaze.point();
         double px = gaze.x * (4.2 - hunt * 1.2);
-        double py = gaze.y * (3.6 - hunt * 1.0);
+        double py = gaze.y * (3.6 - hunt * 1.0) + squintLid * ry * 0.55;
         const SkinPartTexture* irisTex = skin.partTexture(isLeft ? "leftIris" : "rightIris");
         bool hidePupilOpt = skin.partTextureOptions.hideDefaultPupil;
         if (irisTex) {

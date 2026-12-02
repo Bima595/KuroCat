@@ -12,6 +12,7 @@
 #define _UNICODE
 #endif
 #include <windows.h>
+#include <mmsystem.h>
 #include <xinput.h>
 #include <shellapi.h>
 #include <winhttp.h>
@@ -240,7 +241,8 @@ struct RenderedPoseSnapshot {
     int totalPetSessions = 0;
     int headX10 = 0, headY10 = 0;
     int leftPawY10 = 0, rightPawY10 = 0, thirdPawY10 = 0;
-    int breath100 = 0, blink100 = 0, sleep100 = 0;
+    int breath100 = 0, blink100 = 0, sleep100 = 0, yawn100 = 0;
+    int scruff100 = 0, bodySquash100 = 0, hunt100 = 0, anger100 = 0, dizzy100 = 0, lie100 = 0;
     int tail10 = 0, purr100 = 0, happy100 = 0;
     int sparkleCount = 0, zzzCount = 0, noteCount = 0;
     int music100 = 0, musicPhase20 = 0, marquee20 = 0;
@@ -260,7 +262,9 @@ struct RenderedPoseSnapshot {
                totalKeystrokesToday == o.totalKeystrokesToday && totalPetSessions == o.totalPetSessions &&
                headX10 == o.headX10 && headY10 == o.headY10 &&
                leftPawY10 == o.leftPawY10 && rightPawY10 == o.rightPawY10 && thirdPawY10 == o.thirdPawY10 &&
-               breath100 == o.breath100 && blink100 == o.blink100 && sleep100 == o.sleep100 &&
+               breath100 == o.breath100 && blink100 == o.blink100 && sleep100 == o.sleep100 && yawn100 == o.yawn100 &&
+               scruff100 == o.scruff100 && bodySquash100 == o.bodySquash100 && hunt100 == o.hunt100 &&
+               anger100 == o.anger100 && dizzy100 == o.dizzy100 && lie100 == o.lie100 &&
                tail10 == o.tail10 && purr100 == o.purr100 && happy100 == o.happy100 &&
                sparkleCount == o.sparkleCount && zzzCount == o.zzzCount && noteCount == o.noteCount &&
                music100 == o.music100 && musicPhase20 == o.musicPhase20 && marquee20 == o.marquee20 &&
@@ -305,6 +309,13 @@ struct AppState {
     bool isVisible = true;
     bool hiddenByFullscreen = false;
     bool isDragging = false;
+    bool pendingDragMove = false;
+    int pendingDragX = 0;
+    int pendingDragY = 0;
+    bool highResTimerActive = false;
+    bool inNativeSizeMove = false;
+    bool handlingDpiChange = false;
+    bool applyingBounds = false;
     int dragMouseButton = 0; // 1 = primary (WM_LBUTTONDOWN), 2 = secondary (WM_RBUTTONDOWN when SM_SWAPBUTTON)
     int activeResizeCorner = -1; // -1 = none, 0=TL, 1=TR, 2=BL, 3=BR
     POINT resizeAnchorScreenPt = {};
@@ -320,6 +331,7 @@ struct AppState {
     bool inContextMenu = false;
     POINT dragStartCursor = {};
     POINT dragStartWinOrigin = {};
+    POINT dragLastWinOrigin = {};
     bool hasLastHover = false;
     Pt lastHoverCanvas = {};
     std::string statsDay;
@@ -531,7 +543,10 @@ bool relaunchSelfElevated(const wchar_t* params) {
 }
 
 /// True when the foreground window covers its whole monitor (WPS PPT slideshow, fullscreen video, games).
-bool isForegroundFullscreen(HWND selfHwnd) {
+/// When `coversSelfMonitor` is non-null, sets it to true only if that fullscreen window covers the
+/// monitor the pet currently sits on.
+bool isForegroundFullscreen(HWND selfHwnd, bool* coversSelfMonitor = nullptr) {
+    if (coversSelfMonitor) *coversSelfMonitor = false;
     HWND fg = GetForegroundWindow();
     if (!fg || fg == selfHwnd || fg == GetDesktopWindow() || fg == GetShellWindow()) return false;
     wchar_t cls[64] = {};
@@ -540,11 +555,26 @@ bool isForegroundFullscreen(HWND selfHwnd) {
         wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0) return false;
     RECT wr = {};
     if (!GetWindowRect(fg, &wr)) return false;
+    HMONITOR fgMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi = {};
     mi.cbSize = sizeof(mi);
-    if (!GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mi)) return false;
-    return wr.left <= mi.rcMonitor.left + 2 && wr.top <= mi.rcMonitor.top + 2 &&
-           wr.right >= mi.rcMonitor.right - 2 && wr.bottom >= mi.rcMonitor.bottom - 2;
+    if (!GetMonitorInfoW(fgMon, &mi)) return false;
+    bool isFs = wr.left <= mi.rcMonitor.left + 2 && wr.top <= mi.rcMonitor.top + 2 &&
+                wr.right >= mi.rcMonitor.right - 2 && wr.bottom >= mi.rcMonitor.bottom - 2;
+    if (isFs && coversSelfMonitor) {
+        HMONITOR selfMon = selfHwnd ? MonitorFromWindow(selfHwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
+        if (!selfMon || selfMon == fgMon) {
+            *coversSelfMonitor = true;
+        } else {
+            MONITORINFO selfMi = {};
+            selfMi.cbSize = sizeof(selfMi);
+            if (GetMonitorInfoW(selfMon, &selfMi)) {
+                *coversSelfMonitor = wr.left <= selfMi.rcMonitor.left + 2 && wr.top <= selfMi.rcMonitor.top + 2 &&
+                                     wr.right >= selfMi.rcMonitor.right - 2 && wr.bottom >= selfMi.rcMonitor.bottom - 2;
+            }
+        }
+    }
+    return isFs;
 }
 
 bool hasVisibleWindowAbove(HWND hwnd) {
@@ -1222,7 +1252,7 @@ DWORD catWindowExStyle(const AppState& app) {
     return ex | (app.settings.alwaysOnTop ? WS_EX_TOPMOST : 0);
 }
 
-RECT catOuterRect(HWND hwnd, int mode, DWORD ex, int w, int h) {
+RECT catOuterRect(HWND hwnd, int mode, DWORD ex, int w, int h, UINT dpiOverride = 0) {
     RECT rect = {0, 0, w, h};
     if (mode == 2) {
         using GetDpiFn = UINT (WINAPI*)(HWND);
@@ -1230,7 +1260,7 @@ RECT catOuterRect(HWND hwnd, int mode, DWORD ex, int w, int h) {
         HMODULE user = GetModuleHandleW(L"user32.dll");
         auto getDpi = reinterpret_cast<GetDpiFn>(GetProcAddress(user, "GetDpiForWindow"));
         auto adjust = reinterpret_cast<AdjustFn>(GetProcAddress(user, "AdjustWindowRectExForDpi"));
-        UINT dpi = hwnd && getDpi ? getDpi(hwnd) : 96;
+        UINT dpi = dpiOverride ? dpiOverride : (hwnd && getDpi ? getDpi(hwnd) : 96);
         if (!adjust || !adjust(&rect, catWindowStyle(mode), FALSE, ex, dpi))
             AdjustWindowRectEx(&rect, catWindowStyle(mode), FALSE, ex);
     }
@@ -1242,6 +1272,62 @@ void setCatClientBounds(AppState& app, int x, int y, int w, int h, HWND after, U
         static_cast<DWORD>(GetWindowLongPtrW(app.hwnd, GWL_EXSTYLE)), w, h);
     SetWindowPos(app.hwnd, after, x + outer.left, y + outer.top,
         outer.right - outer.left, outer.bottom - outer.top, flags);
+}
+
+void flushPendingDragMove(AppState& app) {
+    if (!app.pendingDragMove || !app.hwnd) return;
+    int nx = app.pendingDragX;
+    int ny = app.pendingDragY;
+    app.pendingDragMove = false;
+    setCatClientBounds(app, nx, ny, 0, 0, nullptr, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void setHighResTimer(AppState& app, bool enable) {
+    if (app.highResTimerActive == enable) return;
+    if (enable) {
+        if (timeBeginPeriod(1) == TIMERR_NOERROR) app.highResTimerActive = true;
+    } else {
+        timeEndPeriod(1);
+        app.highResTimerActive = false;
+    }
+}
+
+/// Wakes an idle/sleeping frame loop promptly on input without breaking the 60 Hz frame cap
+/// (preventing 125-8000 Hz mouse WM_INPUT floods from starving the UI thread during dragging).
+void wakeFrameLoop(AppState& app) {
+    double now = nowSeconds();
+    double earliest = (app.lastRenderTime > 0.0) ? std::max(now, app.lastRenderTime + FRAME_INTERVAL) : now;
+    app.nextFrameTime = std::min(app.nextFrameTime, earliest);
+}
+
+/// True when `r` overlaps at least one connected monitor by `minOverlap` pixels on both axes.
+/// Handles arbitrary multi-monitor arrangements (negative coordinates, mixed sizes, L-shaped layouts).
+bool isRectVisibleOnAnyMonitor(const RECT& r, int minOverlap = 40) {
+    struct Ctx { RECT target; int minOverlap; int monitorCount; bool visible; };
+    Ctx ctx = { r, minOverlap, 0, false };
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT monRect, LPARAM lParam) -> BOOL {
+        auto* c = reinterpret_cast<Ctx*>(lParam);
+        c->monitorCount++;
+        RECT inter = {};
+        if (IntersectRect(&inter, &c->target, monRect)) {
+            int reqW = std::min(c->minOverlap, std::max(1, (int)(c->target.right - c->target.left)));
+            int reqH = std::min(c->minOverlap, std::max(1, (int)(c->target.bottom - c->target.top)));
+            if ((inter.right - inter.left) >= reqW && (inter.bottom - inter.top) >= reqH) {
+                c->visible = true;
+                return FALSE;
+            }
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+    if (ctx.monitorCount == 0) {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        return !(r.right < vx + minOverlap || r.left > vx + vw - minOverlap ||
+                 r.bottom < vy + minOverlap || r.top > vy + vh - minOverlap);
+    }
+    return ctx.visible;
 }
 
 void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool persist = true) {
@@ -1261,12 +1347,9 @@ void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool pe
         computeDefaultOrigin(newW, newH, x, y);
     }
 
-    // Clamp onto virtual desktop so saved off-monitor coords never get lost
-    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-    int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    if (x + newW < vx + 40 || x > vx + vw - 40 || y + newH < vy + 40 || y > vy + vh - 40) {
+    // Clamp onto an actual connected display so saved off-monitor coords never get lost
+    RECT targetRect = { x, y, x + newW, y + newH };
+    if (!isRectVisibleOnAnyMonitor(targetRect, 40)) {
         computeDefaultOrigin(newW, newH, x, y);
     }
 
@@ -1280,7 +1363,9 @@ void applyWindowScaleAndPosition(AppState& app, bool anchorBottomCenter, bool pe
         SetWindowPos(app.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
+    app.applyingBounds = true;
     setCatClientBounds(app, x, y, newW, newH, insertAfter, SWP_NOACTIVATE);
+    app.applyingBounds = false;
     app.forceRedraw = true;
     if (persist) {
         app.settings.posX = x;
@@ -1368,6 +1453,8 @@ void recoverAfterSystemEvent(AppState& app) {
     app.destroyBuffer();
     app.ulwFailures = 0;
     app.isDragging = false;
+    app.pendingDragMove = false;
+    app.inNativeSizeMove = false;
     app.dragMouseButton = 0;
     app.rButtonDown = false;
     app.lastTickTime = now;
@@ -1537,12 +1624,13 @@ void housekeeping(AppState& app) {
         app.nextFrameTime = std::min(app.nextFrameTime, now);
     }
 
-    bool fullscreenFg = isForegroundFullscreen(app.hwnd);
+    bool fullscreenCoversSelf = false;
+    bool fullscreenFg = isForegroundFullscreen(app.hwnd, &fullscreenCoversSelf);
     bool obsBg = (app.settings.obsCaptureMode == 1 && app.settings.obsHideDesktop);
 
     // Fullscreen auto-hide (PPT slideshow, fullscreen video, games)
     if (app.isVisible && app.settings.autoHideFullscreen && app.settings.obsCaptureMode == 0) {
-        if (fullscreenFg) {
+        if (fullscreenCoversSelf) {
             if (!app.hiddenByFullscreen) {
                 app.hiddenByFullscreen = true;
                 ShowWindow(app.hwnd, SW_HIDE);
@@ -1577,7 +1665,7 @@ void housekeeping(AppState& app) {
         if (app.pendingTopmostTime > 0.0 && now >= app.pendingTopmostTime) {
             app.pendingTopmostTime = 0.0;
             assertTopmost(app);
-        } else if (fullscreenFg || hasVisibleWindowAbove(app.hwnd)) {
+        } else if (fullscreenCoversSelf || hasVisibleWindowAbove(app.hwnd)) {
             assertTopmost(app);
         }
     }
@@ -1674,6 +1762,10 @@ bool recreateCatWindow(AppState& app) {
     if (GetCapture() == old) ReleaseCapture();
     app.input.resetAllState();
     app.isDragging = false;
+    app.pendingDragMove = false;
+    app.inNativeSizeMove = false;
+    app.handlingDpiChange = false;
+    app.applyingBounds = false;
     app.dragMouseButton = 0;
     app.activeResizeCorner = -1;
     app.isRotating = app.rotateMoved = app.rButtonDown = false;
@@ -1684,6 +1776,7 @@ bool recreateCatWindow(AppState& app) {
     app.rButtonDownCursor = {};
     app.dragStartCursor = {};
     app.dragStartWinOrigin = {};
+    app.dragLastWinOrigin = {};
     app.inContextMenu = false;
     app.hasLastHover = false;
     app.physics.setDragging(false);
@@ -1809,6 +1902,8 @@ bool importSkinFile(AppState& app, const std::wstring& path) {
     app.settings.overrideSkinIris = false;
     app.settings.customSkin = id;
     app.settings.saveToRegistry();
+    app.forceRedraw = true;
+    app.nextFrameTime = 0.0;
     const SkinSpec* s = app.skins.find(id);
     const int lang = app.settings.language;
     const std::wstring skinName = s ? utf8ToWide(s->name) : std::wstring(pickLang(lang, L"新皮肤", L"new skin", L"новый скин"));
@@ -1849,6 +1944,8 @@ bool importKeyboardSkinFile(AppState& app, const std::wstring& path) {
     }
     app.settings.customKeyboard = id;
     app.settings.saveToRegistry();
+    app.forceRedraw = true;
+    app.nextFrameTime = 0.0;
     const KeyboardSkinSpec* kb = app.kbLibrary.find(id);
     const int lang = app.settings.language;
     const std::wstring kbName = kb ? utf8ToWide(kb->name) : std::wstring(pickLang(lang, L"新键盘", L"new keyboard", L"новая клавиатура"));
@@ -4786,10 +4883,20 @@ void tickAndRender(AppState& app) {
         if (app.demoStepIdx >= 10) app.demoActive = false;
     }
 
+    if (app.settings.obsCaptureMode == 2 && app.pendingDragMove) {
+        flushPendingDragMove(app);
+    }
     RECT wr = {};
     wr = catCanvasRect(app.hwnd);
     int w = std::max(1, (int)(wr.right - wr.left));
     int h = std::max(1, (int)(wr.bottom - wr.top));
+    const bool atomicDragMove = (app.pendingDragMove && app.settings.obsCaptureMode != 2);
+    if (atomicDragMove) {
+        wr.left = app.pendingDragX;
+        wr.top = app.pendingDragY;
+        wr.right = wr.left + w;
+        wr.bottom = wr.top + h;
+    }
 
     const SkinSpec& curSkin = activeSkin(app);
     bool isClassicBuiltIn = (curSkin.id == "builtin:0" || curSkin.id == "builtin:1" || curSkin.id == "builtin:2" || curSkin.id == "builtin:3");
@@ -4919,6 +5026,13 @@ void tickAndRender(AppState& app) {
     curPose.breath100 = (int)std::lround(app.physics.breathingOffset() * 100.0f);
     curPose.blink100 = (int)std::lround(app.physics.blinkProgress() * 100.0f);
     curPose.sleep100 = (int)std::lround(app.physics.sleepiness * 100.0f);
+    curPose.yawn100 = (int)std::lround(app.physics.yawnAmount * 100.0f);
+    curPose.scruff100 = (int)std::lround(app.physics.scruffDrag.value * 100.0f);
+    curPose.bodySquash100 = (int)std::lround(app.physics.bodySquash.value * 100.0f);
+    curPose.hunt100 = (int)std::lround(app.physics.huntIntensity.value * 100.0f);
+    curPose.anger100 = (int)std::lround(app.physics.angerIntensity.value * 100.0f);
+    curPose.dizzy100 = (int)std::lround(std::max(app.physics.dizzyIntensity.value, app.physics.scruffDizzyIntensity.value) * 100.0f);
+    curPose.lie100 = (int)std::lround(app.physics.lieIntensity.value * 100.0f);
     curPose.tail10 = (int)std::lround(app.physics.tailTip.x.value * 10.0f + app.physics.tailPhase * 10.0f);
     curPose.purr100 = (int)std::lround(app.physics.petHeadIntensity * 100.0f);
     curPose.happy100 = (int)std::lround(app.physics.petBodyIntensity * 100.0f);
@@ -4928,7 +5042,14 @@ void tickAndRender(AppState& app) {
     curPose.marquee20 = app.settings.showsKeyboardMarquee() ? (int)std::lround(app.physics.marqueePhase * 20.0f) : 0;
     curPose.skinSwapMs = app.physics.isSkinSwapping() ? (int)std::lround(app.physics.skinSwap.elapsed() * 1000.0f) : -1;
 
-    if (!app.forceRedraw && curPose == app.lastRenderedPose) {
+    const bool dragAnimating = app.isDragging || atomicDragMove
+        || app.physics.scruffDrag.value > 0.005f || app.physics.scruffDropTimer > 0.005f
+        || std::fabs(app.physics.scruffSwing.value) > 0.005f
+        || std::fabs(app.physics.scruffSwingY.value) > 0.005f
+        || std::fabs(app.physics.scruffTailSwing.value) > 0.005f
+        || app.physics.scruffDizzyIntensity.value > 0.01f;
+
+    if (!app.forceRedraw && !dragAnimating && curPose == app.lastRenderedPose) {
         return;
     }
     app.lastRenderedPose = curPose;
@@ -4963,6 +5084,7 @@ void tickAndRender(AppState& app) {
         ReleaseDC(nullptr, screenDC);
         if (presented) {
             app.ulwFailures = 0;
+            if (atomicDragMove) app.pendingDragMove = false;
         } else if (++app.ulwFailures > 30) {
             // Surface lost (typically after Win+L / display reconnect): rebuild the DIB next frame.
             app.ulwFailures = 0;
@@ -4980,8 +5102,15 @@ double desiredFrameInterval(const AppState& app, double now) {
                   (now - app.input.lastKeyActivityTime < 1.5) ||
                   (now - app.input.lastMouseMoveTime < 1.5) ||
                   (now - app.input.lastMouseClickTime < 1.5) ||
+                  app.physics.scruffDrag.value > 0.005f ||
+                  app.physics.scruffDropTimer > 0.005f ||
+                  std::fabs(app.physics.scruffSwing.value) > 0.01f ||
+                  std::fabs(app.physics.scruffSwingY.value) > 0.01f ||
+                  std::fabs(app.physics.scruffTailSwing.value) > 0.01f ||
+                  app.physics.scruffDizzyIntensity.value > 0.01f ||
                   app.physics.petHeadIntensity > 0.05f ||
                   app.physics.petBodyIntensity > 0.05f ||
+                  app.physics.yawnAmount > 0.01f ||
                   app.physics.isSkinSwapping();
     if (active) return FRAME_INTERVAL; // 60 Hz when active
     // Keep the headphone animation at 30 Hz after keyboard and mouse input stops (#52).
@@ -4996,6 +5125,7 @@ void renderIfDue(AppState& app) {
     double now = nowSeconds();
     if (now < app.nextFrameTime) return;
     double interval = desiredFrameInterval(app, now);
+    setHighResTimer(app, interval <= (1.0 / 30.0) + 0.001);
     app.nextFrameTime = (now - app.nextFrameTime < interval) ? app.nextFrameTime + interval
                                                              : now + interval;
     tickAndRender(app);
@@ -5007,14 +5137,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case InputEngine::WM_HOOK_KEY_EVENT:
             if (app) {
                 app->input.drainHookEvents();
-                app->nextFrameTime = std::min(app->nextFrameTime, nowSeconds());
+                wakeFrameLoop(*app);
             }
             return 0;
         case WM_INPUT:
             if (app) {
                 app->gamepadInput.raw(reinterpret_cast<HRAWINPUT>(lParam));
                 app->input.handleRawInput(lParam);
-                app->nextFrameTime = std::min(app->nextFrameTime, nowSeconds());
+                wakeFrameLoop(*app);
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         case WM_INPUT_DEVICE_CHANGE:
@@ -5070,8 +5200,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
 
+        case WM_ENTERSIZEMOVE:
+            if (app && hwnd == app->hwnd) {
+                app->inNativeSizeMove = true;
+            }
+            return 0;
+
         case WM_EXITSIZEMOVE:
             if (app && hwnd == app->hwnd) {
+                app->inNativeSizeMove = false;
                 RECT bounds = catCanvasRect(hwnd);
                 app->settings.posX = bounds.left;
                 app->settings.posY = bounds.top;
@@ -5079,10 +5216,47 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
 
+        case WM_MOVE:
+            if (app && hwnd == app->hwnd && app->settings.obsCaptureMode == 2 &&
+                !app->applyingBounds && !app->isDragging && !app->inNativeSizeMove &&
+                !app->isRecreatingHwnd && app->activeResizeCorner < 0 &&
+                !IsIconic(hwnd) && IsWindowVisible(hwnd)) {
+                RECT bounds = catCanvasRect(hwnd);
+                app->settings.posX = bounds.left;
+                app->settings.posY = bounds.top;
+            }
+            return 0;
+
         case WM_DPICHANGED:
             if (app && hwnd == app->hwnd) {
-                // Keep the configured physical canvas size; recompute only the native frame.
-                applyWindowScaleAndPosition(*app, false, false);
+                // Never snap back to settings.posX/posY on DPI change: during cross-monitor drag,
+                // settings still holds the previous monitor's coordinates. Only the native-framed
+                // green-screen window needs its non-client frame recomputed for the new monitor DPI.
+                if (app->settings.obsCaptureMode == 2 && !app->handlingDpiChange) {
+                    app->handlingDpiChange = true;
+                    const int newW = (int)std::round(CatPhysics::CanvasWidth * app->settings.scale);
+                    const int newH = (int)std::round(CatPhysics::CanvasHeight * app->settings.scale);
+                    const UINT newDpi = HIWORD(wParam);
+                    const DWORD ex = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+                    const RECT outer = catOuterRect(hwnd, 2, ex, newW, newH, newDpi);
+                    const int outerW = outer.right - outer.left;
+                    const int outerH = outer.bottom - outer.top;
+                    if (app->isDragging || app->activeResizeCorner >= 0 || !lParam) {
+                        SetWindowPos(hwnd, nullptr, 0, 0, outerW, outerH,
+                                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    } else {
+                        const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
+                        SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, outerW, outerH,
+                                     SWP_NOZORDER | SWP_NOACTIVATE);
+                        if (!app->inNativeSizeMove && !app->isRecreatingHwnd && !app->applyingBounds) {
+                            RECT bounds = catCanvasRect(hwnd);
+                            app->settings.posX = bounds.left;
+                            app->settings.posY = bounds.top;
+                            app->settings.saveToRegistry();
+                        }
+                    }
+                    app->handlingDpiChange = false;
+                }
                 app->forceRedraw = true;
             }
             return 0;
@@ -5188,10 +5362,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     }
                 }
                 app->isDragging = true;
+                app->pendingDragMove = false;
                 app->dragMouseButton = 1;
                 app->dragStartCursor = cur;
                 app->dragStartWinOrigin = { wr.left, wr.top };
+                app->dragLastWinOrigin = { wr.left, wr.top };
                 app->physics.setDragging(app->settings.enableDragAnimation, 0.0f);
+                wakeFrameLoop(*app);
                 SetCapture(hwnd);
             }
             return 0;
@@ -5255,9 +5432,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     wr = catCanvasRect(hwnd);
                     app->rButtonDown = false;
                     app->isDragging = true;
+                    app->pendingDragMove = false;
                     app->dragMouseButton = 2;
                     app->dragStartCursor = app->rButtonDownCursor;
                     app->dragStartWinOrigin = { wr.left, wr.top };
+                    app->dragLastWinOrigin = { wr.left, wr.top };
                     app->physics.setDragging(app->settings.enableDragAnimation, 0.0f);
                 }
             }
@@ -5266,6 +5445,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     ? ((wParam & MK_RBUTTON) != 0)
                     : ((wParam & MK_LBUTTON) != 0);
                 if (!activeBtnDown) {
+                    flushPendingDragMove(*app);
                     app->isDragging = false;
                     app->dragMouseButton = 0;
                     app->physics.setDragging(false);
@@ -5280,18 +5460,21 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
                 POINT cur = {};
                 GetCursorPos(&cur);
-                RECT wr = {};
-                wr = catCanvasRect(hwnd);
                 int nx = app->dragStartWinOrigin.x + (cur.x - app->dragStartCursor.x);
                 int ny = app->dragStartWinOrigin.y + (cur.y - app->dragStartCursor.y);
-                float stepDx = (float)(nx - wr.left);
-                float stepDy = (float)(ny - wr.top);
-                float rad = -app->settings.rotationDeg * (3.14159265f / 180.0f);
-                float c = std::cos(rad), s = std::sin(rad);
-                float localDx = stepDx * c - stepDy * s;
-                float localDy = stepDx * s + stepDy * c;
-                app->physics.setDragging(app->settings.enableDragAnimation, app->settings.flipHorizontal ? -localDx : localDx, localDy);
-                setCatClientBounds(*app, nx, ny, 0, 0, nullptr, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                float stepDx = (float)(nx - app->dragLastWinOrigin.x);
+                float stepDy = (float)(ny - app->dragLastWinOrigin.y);
+                if (nx != app->dragLastWinOrigin.x || ny != app->dragLastWinOrigin.y) {
+                    app->dragLastWinOrigin = { nx, ny };
+                    float rad = -app->settings.rotationDeg * (3.14159265f / 180.0f);
+                    float c = std::cos(rad), s = std::sin(rad);
+                    float localDx = stepDx * c - stepDy * s;
+                    float localDy = stepDx * s + stepDy * c;
+                    app->physics.setDragging(app->settings.enableDragAnimation, app->settings.flipHorizontal ? -localDx : localDx, localDy);
+                    app->pendingDragMove = true;
+                    app->pendingDragX = nx;
+                    app->pendingDragY = ny;
+                }
             }
             return 0;
 
@@ -5318,6 +5501,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             if (app && app->isDragging && app->dragMouseButton != 2) {
+                flushPendingDragMove(*app);
                 app->isDragging = false;
                 app->dragMouseButton = 0;
                 app->physics.setDragging(false);
@@ -5363,6 +5547,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_RBUTTONUP:
             if (app && hwnd == app->hwnd) {
                 if (app->isDragging && app->dragMouseButton == 2) {
+                    flushPendingDragMove(*app);
                     app->isDragging = false;
                     app->dragMouseButton = 0;
                     app->physics.setDragging(false);
@@ -5403,6 +5588,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 app->rButtonDown = false;
                 app->dragMouseButton = 0;
                 if (app->isDragging) {
+                    flushPendingDragMove(*app);
                     app->isDragging = false;
                     app->physics.setDragging(false);
                 }
@@ -6048,9 +6234,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         }
         if (!running) break;
         renderIfDue(app);
+        flushPendingDragMove(app);
         housekeeping(app);
     }
 
+    setHighResTimer(app, false);
     app.audioThreadStop.store(true, std::memory_order_relaxed);
     app.audioThreadCv.notify_all();
     if (app.audioThread.joinable()) app.audioThread.join();
