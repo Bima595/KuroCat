@@ -1208,6 +1208,7 @@ static GdkPixbuf* createCatTrayPixbuf() {
 // MARK: - Skins (built-in coats + imported .kurocat files)
 
 static const SkinSpec& activeSkin(const LinuxApp& app) {
+    if (app.settings.customSkin == "builtin:chubbyBlack") return builtInChubbyBlackSkin();
     if (!app.settings.customSkin.empty())
         if (const SkinSpec* s = app.skins.find(app.settings.customSkin)) return *s;
     return builtInSkin(app.settings.coatTheme);
@@ -1248,6 +1249,7 @@ static std::string localizedSkinName(const SkinSpec& skin) {
         if (skin.id == "builtin:3") return T("橘白猫", "Orange & White Cat", "Рыже-белый кот");
         if (skin.id == "builtin:4") return T("呆猫", "Dazed Cat", "Растерянный кот");
         if (skin.id == "builtin:5") return T("狸花猫", "Tabby Cat", "Полосатый кот");
+        if (skin.id == "builtin:chubbyBlack") return T("胖嘟嘟眯眼黑猫", "Chubby Black Cat", "Пухлый чёрный кот");
     }
     return skin.name;
 }
@@ -1843,10 +1845,11 @@ static void refreshSettingsWindow(LinuxApp& app) {
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setCoatCombo), tr("挖煤暹罗猫", "Siamese Cat", "Сиамский кот"));
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setCoatCombo), tr("美短（银虎斑加白）", "Silver Tabby Shorthair", "Серебристый табби с белым"));
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setCoatCombo), tr("橘白猫", "Orange & White Cat", "Рыже-белый кот"));
-        int sel = (int)app.settings.coatTheme;
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setCoatCombo), tr("胖嘟嘟眯眼黑猫", "Chubby Black Cat", "Пухлый чёрный кот"));
+        int sel = (app.settings.customSkin == "builtin:chubbyBlack") ? 4 : (int)app.settings.coatTheme;
         for (size_t i = 0; i < app.skins.skins.size(); ++i) {
             gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setCoatCombo), app.skins.skins[i].name.c_str());
-            if (!app.settings.customSkin.empty() && app.skins.skins[i].id == app.settings.customSkin) sel = 4 + (int)i;
+            if (!app.settings.customSkin.empty() && app.skins.skins[i].id == app.settings.customSkin) sel = 5 + (int)i;
         }
         gtk_combo_box_set_active(GTK_COMBO_BOX(app.setCoatCombo), sel);
     }
@@ -2104,9 +2107,13 @@ static void showSettingsWindow() {
                 g_app->settings.eyeTheme = coat == CatCoatTheme::Siamese ? EyeColorTheme::SiameseBlue :
                     (coat == CatCoatTheme::ClassicBlack ? EyeColorTheme::NeonChartreuse :
                     (coat == CatCoatTheme::Shorthair ? EyeColorTheme::ReferenceHazel : EyeColorTheme::WarmAmber));
-            } else if ((size_t)(idx - 4) < g_app->skins.skins.size()) {
+            } else if (idx == 4) {
                 g_app->settings.overrideSkinIris = false;
-                g_app->settings.customSkin = g_app->skins.skins[idx - 4].id;
+                g_app->settings.customSkin = "builtin:chubbyBlack";
+                g_app->settings.eyeTheme = EyeColorTheme::NeonChartreuse;
+            } else if ((size_t)(idx - 5) < g_app->skins.skins.size()) {
+                g_app->settings.overrideSkinIris = false;
+                g_app->settings.customSkin = g_app->skins.skins[idx - 5].id;
             }
             g_app->settings.save();
             updateInputShape(*g_app);
@@ -2722,7 +2729,8 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
     // Quick Cat Skin switcher submenu
     {
         GtkWidget* sub = gtk_menu_new();
-        bool customActive = app.skins.find(app.settings.customSkin) != nullptr;
+        bool chubbyBuiltInActive = (app.settings.customSkin == "builtin:chubbyBlack");
+        bool customActive = chubbyBuiltInActive || (app.skins.find(app.settings.customSkin) != nullptr);
         auto addCoat = [&](const char* lbl, CatCoatTheme c) {
             GtkWidget* it = gtk_check_menu_item_new_with_label(lbl);
             gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(it), !customActive && app.settings.coatTheme == c);
@@ -2744,6 +2752,15 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
         addCoat(tr("挖煤暹罗猫", "Siamese Cat", "Сиамский кот"), CatCoatTheme::Siamese);
         addCoat(tr("美短（银虎斑加白）", "Silver Tabby Shorthair", "Серебристый табби с белым"), CatCoatTheme::Shorthair);
         addCoat(tr("橘白猫", "Orange & White Cat", "Рыже-белый кот"), CatCoatTheme::OrangeWhite);
+        {
+            GtkWidget* it = gtk_check_menu_item_new_with_label(tr("胖嘟嘟眯眼黑猫", "Chubby Black Cat", "Пухлый чёрный кот"));
+            gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(it), chubbyBuiltInActive);
+            g_signal_connect(it, "activate", G_CALLBACK(+[](GtkMenuItem*, gpointer) {
+                g_app->settings.eyeTheme = EyeColorTheme::NeonChartreuse;
+                selectCustomSkin(*g_app, "builtin:chubbyBlack");
+            }), nullptr);
+            gtk_menu_shell_append(GTK_MENU_SHELL(sub), it);
+        }
         if (!app.skins.skins.empty()) gtk_menu_shell_append(GTK_MENU_SHELL(sub), gtk_separator_menu_item_new());
         for (const SkinSpec& s : app.skins.skins) {
             GtkWidget* it = gtk_check_menu_item_new_with_label(s.name.c_str());
@@ -3127,7 +3144,7 @@ static guint desiredFrameIntervalMs(const LinuxApp& app) {
         || app.physics.dizzyIntensity.value > 0.02f
         || app.physics.angerIntensity.value > 0.02f
         || app.physics.petHeadIntensity > 0.02f || app.physics.petBodyIntensity > 0.02f
-        || app.physics.yawnAmount > 0.01f
+        || app.physics.isYawning_ || app.physics.yawnAmount > 0.01f
         || app.physics.isSkinSwapping();
     if (busy) return 33;
     // Headphone nod/sway is continuous motion: keep it at 30fps instead of the 20fps idle rate (#52).

@@ -153,7 +153,7 @@ struct CatSettings {
                 else if (k == "keyboardTheme") keyboardTheme = (KeyboardTheme)std::clamp(std::stoi(v), 0, 2);
                 else if (k == "eyeTheme") eyeTheme = (EyeColorTheme)std::clamp(std::stoi(v), 0, 5);
                 else if (k == "overrideSkinIris") overrideSkinIris = (std::stoi(v) != 0);
-                else if (k == "customSkin") customSkin = v.size() == 16 && v.find_first_not_of("0123456789abcdef") == std::string::npos ? v : "";
+                else if (k == "customSkin") customSkin = (v == "builtin:chubbyBlack" || (v.size() == 16 && v.find_first_not_of("0123456789abcdef") == std::string::npos)) ? v : "";
                 else if (k == "customKeyboard") customKeyboard = v.size() == 16 && v.find_first_not_of("0123456789abcdef") == std::string::npos ? v : "";
                 else if (k == "customSkinsDir") {
                     while (!v.empty() && (v.back() == '\r' || v.back() == ' ' || v.back() == '\t')) v.pop_back();
@@ -439,7 +439,17 @@ public:
     bool isYawning_ = false;
     bool isCasualYawn_ = false;
     bool hasYawnedThisIdle_ = false;
-    float nextCasualYawnTime_ = randRange(18.0f, 34.0f);
+    float casualYawnClock_ = 0.0f;
+    float nextCasualYawnTime_ = 60.0f;
+
+    void cancelCasualYawnIfActive() {
+        if (!isCasualYawn_) return;
+        if (yawnTimer_ < 0.70f) {
+            nextCasualYawnTime_ = std::min(nextCasualYawnTime_, casualYawnClock_ + 5.0f);
+        }
+        isYawning_ = false;
+        isCasualYawn_ = false;
+    }
 
     // Video-2 Xiao Douni independent signed slap arm springs (-1 = slammed on key, 0 = ready, +1 = high windup)
     int douniSlapSide = 0;
@@ -558,7 +568,6 @@ public:
             pupilScale.target = 1.16f;
         }
         sleepiness = 0.0f;
-        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
 
         if (settings.showKeyBadges) {
             spawnFloatingKeycap(badgeLabel.empty() ? keyBadgeLabel(key) : badgeLabel, pt, now);
@@ -568,7 +577,6 @@ public:
     void triggerMouseClick(int button, bool isDown, const CatSettings& settings,
                            SkinRenderStyle renderStyle = SkinRenderStyle::Standard) {
         sleepiness = 0.0f;
-        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
         if (isDown) {
             double now = nowSeconds();
             if (renderStyle == SkinRenderStyle::Douni || renderStyle == SkinRenderStyle::Beagle) {
@@ -626,7 +634,7 @@ public:
             scruffDragAccumX_ += dragDx;
             scruffDragAccumY_ += dragDy;
             sleepiness = 0.0f;
-        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
+            cancelCasualYawnIfActive();
             dizzyTimer_ = 0.0f;
             fastMouseDuration_ = 0.0f;
         } else {
@@ -703,7 +711,7 @@ public:
         double now = nowSeconds();
         lastPetTime_ = now;
         sleepiness = 0.0f;
-        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
+        cancelCasualYawnIfActive();
 
         float energy = std::min(delta / 26.0f, 0.35f);
         if (isHead) {
@@ -728,8 +736,10 @@ public:
               SkinTypingStyle typingStyle = SkinTypingStyle::Standard,
               SkinRenderStyle renderStyle = SkinRenderStyle::Standard,
               bool isClassicBuiltIn = false) {
+        float realDt = std::clamp(rawDt, 0.0f, 0.25f);
         float dt = std::min(rawDt, 1.0f / 25.0f);
         time += dt;
+        casualYawnClock_ += realDt;
 
         double now = nowSeconds();
         const auto& activeKeys = engine.activeKeys;
@@ -760,46 +770,47 @@ public:
         hadGamepad = gamepadConnected();
         double lastAny = std::max({engine.lastKeyActivityTime,engine.lastMouseMoveTime,lastPetTime_,lastGamepadActivity});
         double idleSec = !settings.alwaysHunt && lastAny > 0.0 ? (now - lastAny) : 0.0;
-        const bool anyMouseBtn = engine.leftMouseDown || engine.rightMouseDown || engine.otherMouseDown;
-        const bool recentTyping = !activeKeys.empty() || (engine.lastKeyActivityTime > 0.0 && (now - engine.lastKeyActivityTime) < 3.5);
-        const bool busyMood = isScruffDragging_ || anyMouseBtn || settings.alwaysHunt
-            || sleepiness >= 0.25f || angerIntensity.value >= 0.10f
-            || dizzyTimer_ > 0.0f || scruffDizzyTimer_ > 0.0f
-            || huntIntensity.value >= 0.25f || petHeadIntensity >= 0.20f || petBodyIntensity >= 0.20f
-            || gamepad.keys != 0;
+        const bool yawnBlockedMood = isScruffDragging_
+            || sleepiness >= 0.60f || lieIntensity.value >= 0.30f
+            || angerIntensity.value >= 0.25f
+            || dizzyTimer_ > 0.0f || scruffDizzyTimer_ > 0.0f || dizzyIntensity.value >= 0.25f
+            || petHeadIntensity >= 0.25f || petBodyIntensity >= 0.25f;
         if (activeKeys.empty() && idleSec > 42.0 && !isYawning_ && !hasYawnedThisIdle_) {
             isYawning_ = true;
             isCasualYawn_ = false;
             hasYawnedThisIdle_ = true;
             yawnTimer_ = 0.0f;
-            nextCasualYawnTime_ = time + randRange(38.0f, 75.0f);
-        } else if (!isYawning_ && !recentTyping && !busyMood && time >= nextCasualYawnTime_) {
+            nextCasualYawnTime_ = casualYawnClock_ + 60.0f;
+        } else if (!isYawning_ && !yawnBlockedMood && casualYawnClock_ >= nextCasualYawnTime_) {
             isYawning_ = true;
             isCasualYawn_ = true;
             yawnTimer_ = 0.0f;
-            nextCasualYawnTime_ = time + randRange(38.0f, 75.0f);
+            nextCasualYawnTime_ = casualYawnClock_ + 60.0f;
         }
         if (idleSec < 5.0) {
             hasYawnedThisIdle_ = false;
         }
-        const bool cancelCasualYawn = !activeKeys.empty() || anyMouseBtn || isScruffDragging_
-            || angerIntensity.value >= 0.20f || dizzyTimer_ > 0.0f || scruffDizzyTimer_ > 0.0f
-            || huntIntensity.value >= 0.45f || petHeadIntensity >= 0.35f || petBodyIntensity >= 0.35f
-            || gamepad.keys != 0;
-        if ((!isCasualYawn_ && (!activeKeys.empty() || idleSec < 5.0)) ||
-            (isCasualYawn_ && cancelCasualYawn)) {
-            isYawning_ = false;
-            isCasualYawn_ = false;
+        const bool cancelYawnNow = isScruffDragging_
+            || angerIntensity.value >= 0.35f
+            || dizzyTimer_ > 0.0f || scruffDizzyTimer_ > 0.0f || dizzyIntensity.value >= 0.25f
+            || petHeadIntensity >= 0.35f || petBodyIntensity >= 0.35f;
+        if (isYawning_ && cancelYawnNow) {
+            if (isCasualYawn_) {
+                cancelCasualYawnIfActive();
+            } else {
+                isYawning_ = false;
+                isCasualYawn_ = false;
+            }
             yawnAmount = std::max(0.0f, yawnAmount - dt * 6.0f);
         } else if (isYawning_) {
             yawnTimer_ += dt;
-            if (yawnTimer_ < 0.65f) {
-                float u = yawnTimer_ / 0.65f;
+            if (yawnTimer_ < 0.55f) {
+                float u = yawnTimer_ / 0.55f;
                 yawnAmount = u * u * (3.0f - 2.0f * u);
-            } else if (yawnTimer_ < 1.55f) {
+            } else if (yawnTimer_ < 1.80f) {
                 yawnAmount = 1.0f;
-            } else if (yawnTimer_ < 2.35f) {
-                float u = (2.35f - yawnTimer_) / 0.80f;
+            } else if (yawnTimer_ < 2.55f) {
+                float u = (2.55f - yawnTimer_) / 0.75f;
                 yawnAmount = u * u * (3.0f - 2.0f * u);
             } else {
                 yawnAmount = 0.0f;
@@ -834,7 +845,6 @@ public:
             float boost = std::min(1.0f, (mouseSpeed - 1500.0f) / 1800.0f);
             huntIntensity.target = std::min(1.0f, huntIntensity.target + (0.40f + boost * 1.25f) * dt);
             sleepiness = 0.0f;
-        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
         } else {
             huntIntensity.target = std::max(0.0f, huntIntensity.target - dt * 1.15f);
         }
@@ -848,7 +858,7 @@ public:
                 fastMouseDuration_ = 0.0f;
                 huntIntensity.target = 0.0f;
                 sleepiness = 0.0f;
-        if (isCasualYawn_) { isYawning_ = false; isCasualYawn_ = false; }
+                cancelCasualYawnIfActive();
             }
         } else if (dizzyTimer_ <= 0.0f) {
             fastMouseDuration_ = std::max(0.0f, fastMouseDuration_ - dt * 1.5f);

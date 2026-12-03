@@ -112,6 +112,39 @@ inline const SkinSpec& builtInSkin(CatCoatTheme coat) {
     return skins[(size_t)i];
 }
 
+inline const SkinSpec& builtInChubbyBlackSkin() {
+    static const SkinSpec s = [] {
+        auto c8 = [](int r, int g, int b, int a = 255) { return SkinColor::rgba(r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f); };
+        SkinSpec k;
+        k.id = "builtin:chubbyBlack";
+        k.name = "胖嘟嘟眯眼黑猫";
+        k.builtIn = true;
+        const SkinColor black = c8(0x16, 0x16, 0x18);
+        k.palette.body = k.palette.legs = k.palette.paws = k.palette.earOuter = k.palette.tail = black;
+        k.palette.bodyShade = c8(0x10, 0x10, 0x13);
+        k.palette.earInner = c8(0x2C, 0x26, 0x2A);
+        k.palette.whiskers = c8(0xE0, 0xE6, 0xEB, 0xAD);
+        k.palette.crease = c8(0xD1, 0xEB, 0xE3, 0xC2);
+        k.shape.build = SkinBuild::Standard;
+        k.shape.bodyWidth = 1.34f;
+        k.shape.headScale = 1.08f;
+        k.shape.cheekFullness = 1.24f;
+        k.shape.neckWidth = 1.28f;
+        k.shape.earSize = 0.86f;
+        k.shape.earBaseWidth = 1.14f;
+        k.shape.earPointiness = 0.72f;
+        k.shape.earSpacing = 1.1f;
+        k.shape.tailLength = 0.9f;
+        k.shape.tailThickness = 1.42f;
+        k.shape.pawStagger = 0.5f;
+        k.shape.eyeSquint = 0.48f;
+        k.headSurface = SkinHeadSurface::Dome;
+        k.idleLegsTinted = false;
+        return k;
+    }();
+    return s;
+}
+
 class CatRenderer {
 public:
     static constexpr float RadToDeg = 57.2957795f;
@@ -403,7 +436,7 @@ public:
         // their 80x80 supersampled composite.
         g.SetCompositingQuality(CompositingQualityHighSpeed);
         bool isIntScale = std::fabs(settings.scale - std::round(settings.scale)) < 0.01f;
-        g.SetInterpolationMode(isIntScale ? InterpolationModeBilinear : InterpolationModeHighQualityBicubic);
+        g.SetInterpolationMode((isIntScale || physics.scruffDrag.value > 0.005f) ? InterpolationModeBilinear : InterpolationModeHighQualityBicubic);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
 
         GraphicsState flipState = g.Save();
@@ -3084,7 +3117,15 @@ private:
         if (isPatternedBuiltIn(skin)) drawPatternedMuzzle(g, yawRad, pitchRad);
         if (physics.yawnAmount > 0.03f) {
             float yawn = std::clamp(physics.yawnAmount, 0.0f, 1.0f);
-            Pt mouthCenter = projectHead3D(0.0f, 16.2f + yawn * 2.2f, 30.2f, yawRad, pitchRad);
+            if (yawn > 0.20f) {
+                float blushAlpha = std::min(1.0f, (yawn - 0.20f) / 0.45f);
+                SolidBrush blushBrush(Color((BYTE)(98 * blushAlpha), 255, 174, 194));
+                for (float side : { -1.0f, 1.0f }) {
+                    Pt cheek = projectHead3D(side * 20.5f, 8.8f, 28.0f, yawRad, pitchRad);
+                    g.FillEllipse(&blushBrush, cheek.x - 5.2f, cheek.y - 2.6f, 10.4f, 5.2f);
+                }
+            }
+            Pt mouthCenter = projectHead3D(0.0f, 15.6f + yawn * 2.0f, 30.2f, yawRad, pitchRad);
             drawYawnMouth(g, mouthCenter, yawn, skin);
         }
         drawWhiskers3D(g, yawRad, pitchRad, physics, skin);
@@ -3230,79 +3271,53 @@ private:
 
     static void drawYawnMouth(Gdiplus::Graphics& g, Pt center, float y, const SkinSpec& skin) {
         using namespace Gdiplus;
-        float rx = 3.0f + y * 6.2f;
-        float ry = 1.6f + y * 8.2f;
+        float rx = 2.5f + y * 4.8f;
+        float ry = 1.6f + y * 6.4f;
 
         GraphicsState st = g.Save();
         g.TranslateTransform(center.x, center.y);
 
-        // Wide upper lip, narrower rounded lower jaw — true inverted-triangle (▼) cute cat yawn
+        // Soft, plump rounded kitty yawn with gentle :3 upper-lip dip (cute & cozy, never sharp/scary)
         GraphicsPath mouth;
-        mouth.AddBezier(0.0f, -ry * 0.86f, rx * 0.62f, -ry * 0.88f, rx * 1.06f, -ry * 0.64f, rx * 0.96f, -ry * 0.18f);
-        mouth.AddBezier(rx * 0.96f, -ry * 0.18f, rx * 0.84f, ry * 0.34f, rx * 0.42f, ry * 0.96f, 0.0f, ry * 1.02f);
-        mouth.AddBezier(0.0f, ry * 1.02f, -rx * 0.42f, ry * 0.96f, -rx * 0.84f, ry * 0.34f, -rx * 0.96f, -ry * 0.18f);
-        mouth.AddBezier(-rx * 0.96f, -ry * 0.18f, -rx * 1.06f, -ry * 0.64f, -rx * 0.62f, -ry * 0.88f, 0.0f, -ry * 0.86f);
+        mouth.AddBezier(0.0f, -ry * 0.72f, rx * 0.34f, -ry * 0.94f, rx * 0.94f, -ry * 0.76f, rx * 0.98f, -ry * 0.14f);
+        mouth.AddBezier(rx * 0.98f, -ry * 0.14f, rx * 1.00f, ry * 0.56f, rx * 0.56f, ry * 0.98f, 0.0f, ry * 0.98f);
+        mouth.AddBezier(0.0f, ry * 0.98f, -rx * 0.56f, ry * 0.98f, -rx * 1.00f, ry * 0.56f, -rx * 0.98f, -ry * 0.14f);
+        mouth.AddBezier(-rx * 0.98f, -ry * 0.14f, -rx * 0.94f, -ry * 0.76f, -rx * 0.34f, -ry * 0.94f, 0.0f, -ry * 0.72f);
         mouth.CloseFigure();
 
-        SolidBrush bgBrush(Color(250, 194, 46, 61));
+        // Warm pastel dusty-rose interior
+        SolidBrush bgBrush(Color(248, 214, 134, 152));
         g.FillPath(&bgBrush, &mouth);
 
         GraphicsState cs = g.Save();
         g.SetClip(&mouth, CombineModeIntersect);
 
-        SolidBrush shadowBrush(Color(153, 122, 20, 36));
-        g.FillEllipse(&shadowBrush, -rx * 0.54f, -ry * 0.80f, rx * 1.08f, ry * 0.94f);
-        SolidBrush deepShadowBrush(Color(102, 92, 13, 26));
-        g.FillEllipse(&deepShadowBrush, -rx * 0.34f, -ry * 0.52f, rx * 0.68f, ry * 0.56f);
+        // Soft muted rose-mauve upper depth
+        SolidBrush shadowBrush(Color(115, 178, 102, 120));
+        g.FillEllipse(&shadowBrush, -rx * 0.62f, -ry * 0.88f, rx * 1.24f, ry * 0.92f);
 
-        if (y > 0.18f) {
-            float tAlpha = std::min(1.0f, (y - 0.18f) / 0.32f);
-            SolidBrush tongueBrush(Color((BYTE)(242 * tAlpha), 245, 122, 143));
+        // Plump baby-pink mochi tongue rising gently from the bottom
+        if (y > 0.16f) {
+            float tAlpha = std::min(1.0f, (y - 0.16f) / 0.30f);
+            SolidBrush tongueBrush(Color((BYTE)(244 * tAlpha), 255, 190, 206));
             GraphicsPath tongue;
-            tongue.AddBezier(-rx * 0.72f, ry * 0.62f, -rx * 0.66f, ry * 0.14f, -rx * 0.26f, ry * 0.06f, 0.0f, ry * 0.22f);
-            tongue.AddBezier(0.0f, ry * 0.22f, rx * 0.26f, ry * 0.06f, rx * 0.66f, ry * 0.14f, rx * 0.72f, ry * 0.62f);
-            addQuadBezier(tongue, { rx * 0.72f, ry * 0.62f }, { 0.0f, ry * 1.24f }, { -rx * 0.72f, ry * 0.62f });
+            tongue.AddBezier(-rx * 0.80f, ry * 0.66f, -rx * 0.72f, ry * 0.14f, -rx * 0.28f, ry * 0.06f, 0.0f, ry * 0.20f);
+            tongue.AddBezier(0.0f, ry * 0.20f, rx * 0.28f, ry * 0.06f, rx * 0.72f, ry * 0.14f, rx * 0.80f, ry * 0.66f);
+            addQuadBezier(tongue, { rx * 0.80f, ry * 0.66f }, { 0.0f, ry * 1.26f }, { -rx * 0.80f, ry * 0.66f });
             tongue.CloseFigure();
             g.FillPath(&tongueBrush, &tongue);
 
-            SolidBrush tipHighlight(Color((BYTE)(122 * tAlpha), 255, 184, 199));
-            g.FillEllipse(&tipHighlight, -rx * 0.34f, ry * 0.16f, rx * 0.68f, ry * 0.24f);
+            SolidBrush tipHighlight(Color((BYTE)(155 * tAlpha), 255, 232, 238));
+            g.FillEllipse(&tipHighlight, -rx * 0.34f, ry * 0.18f, rx * 0.68f, ry * 0.26f);
 
-            Pen groovePen(Color((BYTE)(128 * tAlpha), 199, 64, 87), 0.85f);
+            Pen groovePen(Color((BYTE)(110 * tAlpha), 224, 140, 160), 0.85f);
             setRound(groovePen);
             g.DrawLine(&groovePen, 0.0f, ry * 0.22f, 0.0f, ry * 0.50f);
-
-            Pen curlPen(Color((BYTE)(115 * tAlpha), 184, 51, 74), 0.95f);
-            setRound(curlPen);
-            GraphicsPath curlArc;
-            addQuadBezier(curlArc, { -rx * 0.42f, ry * 0.56f }, { 0.0f, ry * 0.42f }, { rx * 0.42f, ry * 0.56f });
-            g.DrawPath(&curlPen, &curlArc);
-        }
-
-        if (y > 0.28f) {
-            float fScale = std::min(1.0f, (y - 0.28f) / 0.32f);
-            SolidBrush fangBrush(Color(250, 255, 252, 245));
-            float uBaseY = -ry * 0.68f;
-            float uLen = (2.1f + y * 1.9f) * fScale;
-            float uHW = (0.95f + y * 0.42f) * fScale;
-            for (float sign : { -1.0f, 1.0f }) {
-                float fx = sign * rx * 0.26f;
-                PointF pts[3] = { { fx - uHW, uBaseY - 0.8f }, { fx + uHW, uBaseY - 0.8f }, { fx - sign * 0.18f, uBaseY + uLen } };
-                g.FillPolygon(&fangBrush, pts, 3);
-            }
-            float lBaseY = ry * 0.84f;
-            float lLen = (1.4f + y * 1.2f) * fScale;
-            float lHW = (0.78f + y * 0.30f) * fScale;
-            for (float sign : { -1.0f, 1.0f }) {
-                float fx = sign * rx * 0.42f;
-                PointF pts[3] = { { fx - lHW, lBaseY + 0.8f }, { fx + lHW, lBaseY + 0.8f }, { fx - sign * 0.12f, lBaseY - lLen } };
-                g.FillPolygon(&fangBrush, pts, 3);
-            }
         }
         g.Restore(cs);
 
         bool darkRim = skin.colorpoint() || (!isDazed(skin) && skin.palette.body.luminance() < 0.25);
-        Pen rimPen(darkRim ? Color(216, 107, 20, 31) : Color(184, 143, 56, 66), 1.0f);
+        Pen rimPen(darkRim ? Color(145, 168, 96, 114) : Color(130, 184, 114, 130), 0.85f);
         g.DrawPath(&rimPen, &mouth);
         g.Restore(st);
     }
@@ -3390,6 +3405,17 @@ private:
             Pen p(closedLidCol, 2.5f);
             p.SetStartCap(LineCapRound); p.SetEndCap(LineCapRound);
             g.DrawPath(&p, &sp);
+            g.Restore(st);
+            return;
+        }
+
+        // Mode 1c: Cozy squeezed-shut happy/sleepy curved eyes during peak yawn
+        if (physics.yawnAmount > 0.58f && scruffStartle < 0.15f) {
+            GraphicsPath yp;
+            addQuadBezier(yp, {-9.2f, 2.2f}, {-sign * 1.2f, -3.4f}, {9.2f, 2.2f});
+            Pen p(closedLidCol, 2.5f);
+            p.SetStartCap(LineCapRound); p.SetEndCap(LineCapRound);
+            g.DrawPath(&p, &yp);
             g.Restore(st);
             return;
         }

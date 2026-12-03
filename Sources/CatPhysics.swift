@@ -296,7 +296,9 @@ final class CatSettings {
         if key == cachedSkinKey && lib.revision == cachedSkinRev, let cached = cachedSkinValue {
             return cached
         }
-        let resolved = lib.skin(id: customSkin) ?? SkinSpec.builtIn(coatTheme)
+        let resolved = (customSkin == SkinSpec.chubbyBlackBuiltInId)
+            ? SkinSpec.builtInChubbyBlack
+            : (lib.skin(id: customSkin) ?? SkinSpec.builtIn(coatTheme))
         cachedSkinKey = key
         cachedSkinRev = lib.revision
         cachedSkinValue = resolved
@@ -806,8 +808,18 @@ final class CatPhysics {
     private(set) var isYawning = false
     private var isCasualYawn = false
     private var hasYawnedThisIdle = false
-    private var nextCasualYawnTime: CGFloat = CGFloat.random(in: 18.0...34.0)
+    private var casualYawnClock: CGFloat = 0
+    private var nextCasualYawnTime: CGFloat = 60.0
     private var sleepZCooldown: CGFloat = 0
+
+    private func cancelCasualYawnIfActive() {
+        guard isCasualYawn else { return }
+        if yawnTimer < 0.70 {
+            nextCasualYawnTime = min(nextCasualYawnTime, casualYawnClock + 5.0)
+        }
+        isYawning = false
+        isCasualYawn = false
+    }
 
     // Recent key memory so fast single taps linger visibly (~140ms)
     private var recentLeftKey: (key: PhysicalKey, time: CFTimeInterval)?
@@ -943,7 +955,6 @@ final class CatPhysics {
 
         // Wake up immediately
         sleepiness = 0
-        if isCasualYawn { isYawning = false; isCasualYawn = false }
 
         // Spawn floating keycap badge
         if CatSettings.shared.showKeyBadges {
@@ -953,7 +964,6 @@ final class CatPhysics {
 
     func triggerMouseClick(button: Int, isDown: Bool) {
         sleepiness = 0
-        if isCasualYawn { isYawning = false; isCasualYawn = false }
         if isDown {
             let now = CACurrentMediaTime()
             if CatSettings.shared.activeSkin.renderStyle == .douni || CatSettings.shared.activeSkin.renderStyle == .beagle {
@@ -1014,7 +1024,7 @@ final class CatPhysics {
             scruffDragAccumX += dragDx
             scruffDragAccumY += dragDy
             sleepiness = 0
-        if isCasualYawn { isYawning = false; isCasualYawn = false }
+            cancelCasualYawnIfActive()
             dizzyTimer = 0
             fastMouseDuration = 0
         } else {
@@ -1100,7 +1110,7 @@ final class CatPhysics {
         lastPetTime = now
         petCursorCanvasPos = canvasPoint
         sleepiness = 0
-        if isCasualYawn { isYawning = false; isCasualYawn = false }
+        cancelCasualYawnIfActive()
 
         let energy = min(delta / 26.0, 0.35)
         if isHead {
@@ -1170,6 +1180,7 @@ final class CatPhysics {
 
     private func stepSingle(dt: CGFloat, now: CFTimeInterval, windowFrameInScreen: CGRect, scripted: ScriptedFrameInput?) {
         time += dt
+        casualYawnClock += dt
 
         let engine = InputEngine.shared
         let kpm = CGFloat(engine.currentKPM)
@@ -1216,46 +1227,47 @@ final class CatPhysics {
         let lastAnyActivity = max(max(curLastKeyTime, curLastMouseMove), max(lastPetTime,lastGamepadActivity))
         let alwaysHunt = CatSettings.shared.alwaysHunt
         let idleSeconds = !alwaysHunt && lastAnyActivity > 0 ? (now - lastAnyActivity) : 0
-        let anyMouseBtn = curLeftMouse || curRightMouse || curOtherMouse
-        let recentTyping = !activeKeys.isEmpty || (curLastKeyTime > 0 && (now - curLastKeyTime) < 3.5)
-        let busyMood = isScruffDragging || anyMouseBtn || alwaysHunt
-            || sleepiness >= 0.25 || angerIntensity.value >= 0.10
-            || dizzyTimer > 0 || scruffDizzyTimer > 0
-            || huntIntensity.value >= 0.25 || petHeadIntensity >= 0.20 || petBodyIntensity >= 0.20
-            || gamepad.keys != 0
+        let yawnBlockedMood = isScruffDragging
+            || sleepiness >= 0.60 || lieIntensity.value >= 0.30
+            || angerIntensity.value >= 0.25
+            || dizzyTimer > 0 || scruffDizzyTimer > 0 || dizzyIntensity.value >= 0.25
+            || petHeadIntensity >= 0.25 || petBodyIntensity >= 0.25
         if activeKeys.isEmpty && idleSeconds > 42 && !isYawning && !hasYawnedThisIdle {
             isYawning = true
             isCasualYawn = false
             hasYawnedThisIdle = true
             yawnTimer = 0
-            nextCasualYawnTime = time + CGFloat.random(in: 38.0...75.0)
-        } else if scripted == nil && !isYawning && !recentTyping && !busyMood && time >= nextCasualYawnTime {
+            nextCasualYawnTime = casualYawnClock + 60.0
+        } else if scripted == nil && !isYawning && !yawnBlockedMood && casualYawnClock >= nextCasualYawnTime {
             isYawning = true
             isCasualYawn = true
             yawnTimer = 0
-            nextCasualYawnTime = time + CGFloat.random(in: 38.0...75.0)
+            nextCasualYawnTime = casualYawnClock + 60.0
         }
         if idleSeconds < 5 {
             hasYawnedThisIdle = false
         }
-        let cancelCasualYawn = !activeKeys.isEmpty || anyMouseBtn || isScruffDragging
-            || angerIntensity.value >= 0.20 || dizzyTimer > 0 || scruffDizzyTimer > 0
-            || huntIntensity.value >= 0.45 || petHeadIntensity >= 0.35 || petBodyIntensity >= 0.35
-            || gamepad.keys != 0
-        if (!isCasualYawn && (!activeKeys.isEmpty || idleSeconds < 5)) ||
-            (isCasualYawn && cancelCasualYawn) {
-            isYawning = false
-            isCasualYawn = false
+        let cancelYawnNow = isScruffDragging
+            || angerIntensity.value >= 0.35
+            || dizzyTimer > 0 || scruffDizzyTimer > 0 || dizzyIntensity.value >= 0.25
+            || petHeadIntensity >= 0.35 || petBodyIntensity >= 0.35
+        if isYawning && cancelYawnNow {
+            if isCasualYawn {
+                cancelCasualYawnIfActive()
+            } else {
+                isYawning = false
+                isCasualYawn = false
+            }
             yawnAmount = max(0, yawnAmount - dt * 6.0)
         } else if isYawning {
             yawnTimer += dt
-            if yawnTimer < 0.65 {
-                let u = yawnTimer / 0.65
+            if yawnTimer < 0.55 {
+                let u = yawnTimer / 0.55
                 yawnAmount = u * u * (3 - 2 * u)
-            } else if yawnTimer < 1.55 {
+            } else if yawnTimer < 1.80 {
                 yawnAmount = 1.0
-            } else if yawnTimer < 2.35 {
-                let u = (2.35 - yawnTimer) / 0.80
+            } else if yawnTimer < 2.55 {
+                let u = (2.55 - yawnTimer) / 0.75
                 yawnAmount = u * u * (3 - 2 * u)
             } else {
                 yawnAmount = 0
@@ -1295,7 +1307,6 @@ final class CatPhysics {
             let boost = min(1.0, (mouseSpeed - 1500) / 1800.0)
             huntIntensity.target = min(1.0, huntIntensity.target + (0.40 + boost * 1.25) * dt)
             sleepiness = 0
-        if isCasualYawn { isYawning = false; isCasualYawn = false }
         } else {
             // Calm down quickly once cursor stops darting
             huntIntensity.target = max(0.0, huntIntensity.target - dt * 1.15)
@@ -1310,7 +1321,7 @@ final class CatPhysics {
                 fastMouseDuration = 0
                 huntIntensity.target = 0
                 sleepiness = 0
-        if isCasualYawn { isYawning = false; isCasualYawn = false }
+                cancelCasualYawnIfActive()
             }
         } else if dizzyTimer <= 0 {
             fastMouseDuration = max(0, fastMouseDuration - dt * 1.5)
@@ -2066,6 +2077,7 @@ extension SkinSpec {
         case "builtin:1": return L(name, "Siamese Cat", "Сиамский кот")
         case "builtin:2": return L(name, "Silver Tabby Shorthair", "Серебристый табби с белым")
         case "builtin:3": return L(name, "Orange & White Cat", "Рыже-белый кот")
+        case "builtin:chubbyBlack": return L(name, "Chubby Black Cat", "Пухлый чёрный кот")
         default: return name
         }
     }
@@ -2136,6 +2148,38 @@ struct SkinSpec {
     // MARK: Built-in coats (exact colours of the pre-SkinSpec CoreGraphics renderer)
 
     static func builtIn(_ coat: CatCoatTheme) -> SkinSpec { builtIns[coat] ?? builtIns[.classicBlack]! }
+
+    static let chubbyBlackBuiltInId = "builtin:chubbyBlack"
+
+    static let builtInChubbyBlack: SkinSpec = {
+        var k = SkinSpec(id: chubbyBlackBuiltInId, name: "胖嘟嘟眯眼黑猫", builtIn: true)
+        let black = SkinColor.hex(0x161618)
+        k.palette.body = black
+        k.palette.bodyShade = SkinColor.hex(0x101013)
+        k.palette.legs = black
+        k.palette.paws = black
+        k.palette.earOuter = black
+        k.palette.earInner = SkinColor.hex(0x2C262A)
+        k.palette.tail = black
+        k.palette.whiskers = SkinColor.rgba(0xE0 / 255.0, 0xE6 / 255.0, 0xEB / 255.0, 0xAD / 255.0)
+        k.palette.crease = SkinColor.rgba(0xD1 / 255.0, 0xEB / 255.0, 0xE3 / 255.0, 0xC2 / 255.0)
+        k.shape.build = .standard
+        k.shape.bodyWidth = 1.34
+        k.shape.headScale = 1.08
+        k.shape.cheekFullness = 1.24
+        k.shape.neckWidth = 1.28
+        k.shape.earSize = 0.86
+        k.shape.earBaseWidth = 1.14
+        k.shape.earPointiness = 0.72
+        k.shape.earSpacing = 1.1
+        k.shape.tailLength = 0.9
+        k.shape.tailThickness = 1.42
+        k.shape.pawStagger = 0.5
+        k.shape.eyeSquint = 0.48
+        k.headSurface = .dome
+        k.idleLegsTinted = false
+        return k
+    }()
 
     private static let builtIns: [CatCoatTheme: SkinSpec] = {
         let black = SkinColor.rgba(0.085, 0.085, 0.095)

@@ -4620,7 +4620,16 @@ enum CatRenderer {
 
         if usesPatternedMuzzle(skin) { drawPatternedMuzzle(in: ctx, yawRad: yawRad, pitchRad: pitchRad) }
         if physics.yawnAmount > 0.03 {
-            drawYawnMouth(in: ctx, yawRad: yawRad, pitchRad: pitchRad, yawn: physics.yawnAmount, skin: skin)
+            let yawn = max(0, min(1, physics.yawnAmount))
+            if yawn > 0.20 {
+                let blushAlpha = min(1.0, (yawn - 0.20) / 0.45)
+                ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 174.0 / 255.0, blue: 194.0 / 255.0, alpha: (98.0 / 255.0) * blushAlpha).cgColor)
+                for side: CGFloat in [-1.0, 1.0] {
+                    let cheek = projectHead3D(x: side * 20.5, y: 8.8, z: 28.0, yawRad: yawRad, pitchRad: pitchRad).pt
+                    ctx.fillEllipse(in: CGRect(x: cheek.x - 5.2, y: cheek.y - 2.6, width: 10.4, height: 5.2))
+                }
+            }
+            drawYawnMouth(in: ctx, yawRad: yawRad, pitchRad: pitchRad, yawn: yawn, skin: skin)
         }
 
         // 2. 3D-Projected Whiskers (outer-side whiskers poke out past silhouette when turning!)
@@ -4653,23 +4662,24 @@ enum CatRenderer {
 
     private static func drawYawnMouth(in ctx: CGContext, yawRad: CGFloat, pitchRad: CGFloat, yawn: CGFloat, skin: SkinSpec) {
         let y = max(0, min(1, yawn))
-        let center = projectHead3D(x: 0, y: 16.2 + y * 2.2, z: 30.2, yawRad: yawRad, pitchRad: pitchRad).pt
-        let rx = 3.0 + y * 6.2
-        let ry = 1.6 + y * 8.2
+        let center = projectHead3D(x: 0, y: 15.6 + y * 2.0, z: 30.2, yawRad: yawRad, pitchRad: pitchRad).pt
+        let rx = 2.5 + y * 4.8
+        let ry = 1.6 + y * 6.4
 
         ctx.saveGState()
         ctx.translateBy(x: center.x, y: center.y)
 
-        // Wide upper lip, narrower rounded lower jaw — true inverted-triangle (▼) cute cat yawn
+        // Soft, plump rounded kitty yawn with gentle :3 upper-lip dip (cute & cozy, never sharp/scary)
         let mouth = CGMutablePath()
-        mouth.move(to: CGPoint(x: 0, y: -ry * 0.86))
-        mouth.addCurve(to: CGPoint(x: rx * 0.96, y: -ry * 0.18), control1: CGPoint(x: rx * 0.62, y: -ry * 0.88), control2: CGPoint(x: rx * 1.06, y: -ry * 0.64))
-        mouth.addCurve(to: CGPoint(x: 0, y: ry * 1.02), control1: CGPoint(x: rx * 0.84, y: ry * 0.34), control2: CGPoint(x: rx * 0.42, y: ry * 0.96))
-        mouth.addCurve(to: CGPoint(x: -rx * 0.96, y: -ry * 0.18), control1: CGPoint(x: -rx * 0.42, y: ry * 0.96), control2: CGPoint(x: -rx * 0.84, y: ry * 0.34))
-        mouth.addCurve(to: CGPoint(x: 0, y: -ry * 0.86), control1: CGPoint(x: -rx * 1.06, y: -ry * 0.64), control2: CGPoint(x: -rx * 0.62, y: -ry * 0.88))
+        mouth.move(to: CGPoint(x: 0, y: -ry * 0.72))
+        mouth.addCurve(to: CGPoint(x: rx * 0.98, y: -ry * 0.14), control1: CGPoint(x: rx * 0.34, y: -ry * 0.94), control2: CGPoint(x: rx * 0.94, y: -ry * 0.76))
+        mouth.addCurve(to: CGPoint(x: 0, y: ry * 0.98), control1: CGPoint(x: rx * 1.00, y: ry * 0.56), control2: CGPoint(x: rx * 0.56, y: ry * 0.98))
+        mouth.addCurve(to: CGPoint(x: -rx * 0.98, y: -ry * 0.14), control1: CGPoint(x: -rx * 0.56, y: ry * 0.98), control2: CGPoint(x: -rx * 1.00, y: ry * 0.56))
+        mouth.addCurve(to: CGPoint(x: 0, y: -ry * 0.72), control1: CGPoint(x: -rx * 0.94, y: -ry * 0.76), control2: CGPoint(x: -rx * 0.34, y: -ry * 0.94))
         mouth.closeSubpath()
 
-        ctx.setFillColor(NSColor(calibratedRed: 0.76, green: 0.18, blue: 0.24, alpha: 0.98).cgColor)
+        // Warm pastel dusty-rose interior
+        ctx.setFillColor(NSColor(calibratedRed: 214.0 / 255.0, green: 134.0 / 255.0, blue: 152.0 / 255.0, alpha: 248.0 / 255.0).cgColor)
         ctx.addPath(mouth)
         ctx.fillPath()
 
@@ -4677,81 +4687,40 @@ enum CatRenderer {
         ctx.addPath(mouth)
         ctx.clip()
 
-        // Inner upper-palate cavity shadow
-        ctx.setFillColor(NSColor(calibratedRed: 0.48, green: 0.08, blue: 0.14, alpha: 0.60).cgColor)
-        ctx.fillEllipse(in: CGRect(x: -rx * 0.54, y: -ry * 0.80, width: rx * 1.08, height: ry * 0.94))
-        ctx.setFillColor(NSColor(calibratedRed: 0.36, green: 0.05, blue: 0.10, alpha: 0.40).cgColor)
-        ctx.fillEllipse(in: CGRect(x: -rx * 0.34, y: -ry * 0.52, width: rx * 0.68, height: ry * 0.56))
+        // Soft muted rose-mauve upper depth
+        ctx.setFillColor(NSColor(calibratedRed: 178.0 / 255.0, green: 102.0 / 255.0, blue: 120.0 / 255.0, alpha: 115.0 / 255.0).cgColor)
+        ctx.fillEllipse(in: CGRect(x: -rx * 0.62, y: -ry * 0.88, width: rx * 1.24, height: ry * 0.92))
 
-        // Cute pink tongue curling gently upward/forward from the wider lower jaw
-        if y > 0.18 {
-            let tAlpha = min(1.0, (y - 0.18) / 0.32)
-            ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.48, blue: 0.56, alpha: 0.95 * tAlpha).cgColor)
+        // Plump baby-pink mochi tongue rising gently from the bottom
+        if y > 0.16 {
+            let tAlpha = min(1.0, (y - 0.16) / 0.30)
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 190.0 / 255.0, blue: 206.0 / 255.0, alpha: (244.0 / 255.0) * tAlpha).cgColor)
             let tongue = CGMutablePath()
-            tongue.move(to: CGPoint(x: -rx * 0.72, y: ry * 0.62))
-            tongue.addCurve(to: CGPoint(x: 0, y: ry * 0.22), control1: CGPoint(x: -rx * 0.66, y: ry * 0.14), control2: CGPoint(x: -rx * 0.26, y: ry * 0.06))
-            tongue.addCurve(to: CGPoint(x: rx * 0.72, y: ry * 0.62), control1: CGPoint(x: rx * 0.26, y: ry * 0.06), control2: CGPoint(x: rx * 0.66, y: ry * 0.14))
-            tongue.addQuadCurve(to: CGPoint(x: -rx * 0.72, y: ry * 0.62), control: CGPoint(x: 0, y: ry * 1.24))
+            tongue.move(to: CGPoint(x: -rx * 0.80, y: ry * 0.66))
+            tongue.addCurve(to: CGPoint(x: 0, y: ry * 0.20), control1: CGPoint(x: -rx * 0.72, y: ry * 0.14), control2: CGPoint(x: -rx * 0.28, y: ry * 0.06))
+            tongue.addCurve(to: CGPoint(x: rx * 0.80, y: ry * 0.66), control1: CGPoint(x: rx * 0.28, y: ry * 0.06), control2: CGPoint(x: rx * 0.72, y: ry * 0.14))
+            tongue.addQuadCurve(to: CGPoint(x: -rx * 0.80, y: ry * 0.66), control: CGPoint(x: 0, y: ry * 1.26))
             tongue.closeSubpath()
             ctx.addPath(tongue)
             ctx.fillPath()
 
-            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.78, alpha: 0.48 * tAlpha).cgColor)
-            ctx.fillEllipse(in: CGRect(x: -rx * 0.34, y: ry * 0.16, width: rx * 0.68, height: ry * 0.24))
+            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 232.0 / 255.0, blue: 238.0 / 255.0, alpha: (155.0 / 255.0) * tAlpha).cgColor)
+            ctx.fillEllipse(in: CGRect(x: -rx * 0.34, y: ry * 0.18, width: rx * 0.68, height: ry * 0.26))
 
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.78, green: 0.25, blue: 0.34, alpha: 0.50 * tAlpha).cgColor)
+            ctx.setStrokeColor(NSColor(calibratedRed: 224.0 / 255.0, green: 140.0 / 255.0, blue: 160.0 / 255.0, alpha: (110.0 / 255.0) * tAlpha).cgColor)
             ctx.setLineWidth(0.85)
             ctx.setLineCap(.round)
             ctx.move(to: CGPoint(x: 0, y: ry * 0.22))
             ctx.addLine(to: CGPoint(x: 0, y: ry * 0.50))
             ctx.strokePath()
-
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.72, green: 0.20, blue: 0.29, alpha: 0.45 * tAlpha).cgColor)
-            ctx.setLineWidth(0.95)
-            ctx.move(to: CGPoint(x: -rx * 0.42, y: ry * 0.56))
-            ctx.addQuadCurve(to: CGPoint(x: rx * 0.42, y: ry * 0.56), control: CGPoint(x: 0, y: ry * 0.42))
-            ctx.strokePath()
-        }
-
-        if y > 0.28 {
-            let fScale = min(1.0, (y - 0.28) / 0.32)
-            ctx.setFillColor(NSColor(calibratedRed: 1.0, green: 0.99, blue: 0.96, alpha: 0.98).cgColor)
-            let upperBaseY = -ry * 0.68
-            let upperLen = (2.1 + y * 1.9) * fScale
-            let upperHalfW = (0.95 + y * 0.42) * fScale
-            for sign: CGFloat in [-1, 1] {
-                let fx = sign * rx * 0.26
-                let fang = CGMutablePath()
-                fang.move(to: CGPoint(x: fx - upperHalfW, y: upperBaseY - 0.8))
-                fang.addLine(to: CGPoint(x: fx + upperHalfW, y: upperBaseY - 0.8))
-                fang.addQuadCurve(to: CGPoint(x: fx - sign * 0.18, y: upperBaseY + upperLen), control: CGPoint(x: fx + upperHalfW * 0.45, y: upperBaseY + upperLen * 0.62))
-                fang.addQuadCurve(to: CGPoint(x: fx - upperHalfW, y: upperBaseY - 0.8), control: CGPoint(x: fx - upperHalfW * 0.45, y: upperBaseY + upperLen * 0.62))
-                fang.closeSubpath()
-                ctx.addPath(fang)
-                ctx.fillPath()
-            }
-            let lowerBaseY = ry * 0.84
-            let lowerLen = (1.4 + y * 1.2) * fScale
-            let lowerHalfW = (0.78 + y * 0.30) * fScale
-            for sign: CGFloat in [-1, 1] {
-                let fx = sign * rx * 0.42
-                let fang = CGMutablePath()
-                fang.move(to: CGPoint(x: fx - lowerHalfW, y: lowerBaseY + 0.8))
-                fang.addLine(to: CGPoint(x: fx + lowerHalfW, y: lowerBaseY + 0.8))
-                fang.addQuadCurve(to: CGPoint(x: fx - sign * 0.12, y: lowerBaseY - lowerLen), control: CGPoint(x: fx + lowerHalfW * 0.4, y: lowerBaseY - lowerLen * 0.55))
-                fang.addQuadCurve(to: CGPoint(x: fx - lowerHalfW, y: lowerBaseY + 0.8), control: CGPoint(x: fx - lowerHalfW * 0.4, y: lowerBaseY - lowerLen * 0.55))
-                fang.closeSubpath()
-                ctx.addPath(fang)
-                ctx.fillPath()
-            }
         }
         ctx.restoreGState()
 
         let rimColor: NSColor = (skin.palette.body.luminance < 0.25 || skin.colorpoint)
-            ? NSColor(calibratedRed: 0.42, green: 0.08, blue: 0.12, alpha: 0.85)
-            : NSColor(calibratedRed: 0.56, green: 0.22, blue: 0.26, alpha: 0.72)
+            ? NSColor(calibratedRed: 168.0 / 255.0, green: 96.0 / 255.0, blue: 114.0 / 255.0, alpha: 145.0 / 255.0)
+            : NSColor(calibratedRed: 184.0 / 255.0, green: 114.0 / 255.0, blue: 130.0 / 255.0, alpha: 130.0 / 255.0)
         ctx.setStrokeColor(rimColor.cgColor)
-        ctx.setLineWidth(1.0)
+        ctx.setLineWidth(0.85)
         ctx.addPath(mouth)
         ctx.strokePath()
 
@@ -5006,6 +4975,21 @@ enum CatRenderer {
             ctx.addQuadCurve(
                 to: CGPoint(x: 10.5, y: 0.4),
                 control: CGPoint(x: 0, y: 5.2)
+            )
+            ctx.strokePath()
+            ctx.restoreGState()
+            return
+        }
+
+        // Mode 1c: Cozy squeezed-shut happy/sleepy curved eyes during peak yawn
+        if physics.yawnAmount > 0.58 && scruffStartle < 0.15 {
+            ctx.setStrokeColor(closedLidColor)
+            ctx.setLineWidth(2.5)
+            ctx.setLineCap(.round)
+            ctx.move(to: CGPoint(x: -9.2, y: 2.2))
+            ctx.addQuadCurve(
+                to: CGPoint(x: 9.2, y: 2.2),
+                control: CGPoint(x: -sign * 1.2, y: -3.4)
             )
             ctx.strokePath()
             ctx.restoreGState()

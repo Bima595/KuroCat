@@ -162,6 +162,7 @@ enum MenuCmd : UINT {
     CMD_TOGGLE_RUN_AS_ADMIN,
     CMD_QUIT,
     CMD_COAT_TABBY,
+    CMD_COAT_CHUBBY_BLACK,
     CMD_EYE_OLIVE_GOLD,
     CMD_TABLET_AUTO,
     CMD_TABLET_ON,
@@ -313,6 +314,9 @@ struct AppState {
     int pendingDragX = 0;
     int pendingDragY = 0;
     bool highResTimerActive = false;
+    double dragRefreshHz = 60.0;
+    double dragRefreshCheckTime = 0.0;
+    double dragDrawSec = 0.004;
     bool inNativeSizeMove = false;
     bool handlingDpiChange = false;
     bool applyingBounds = false;
@@ -602,6 +606,7 @@ std::wstring localizedSkinName(int lang, const SkinSpec& skin) {
         if (skin.id == "builtin:3") return pickLang(lang, L"\u6A58\u767D\u732B", L"Orange & White Cat", L"Рыже-белый кот");
         if (skin.id == "builtin:4") return pickLang(lang, L"\u5446\u732B", L"Dazed Cat", L"Растерянный кот");
         if (skin.id == "builtin:5") return pickLang(lang, L"\u72F8\u82B1\u732B", L"Tabby Cat", L"Полосатый кот");
+        if (skin.id == "builtin:chubbyBlack") return pickLang(lang, L"\u80D6\u561F\u561F\u772F\u773C\u9ED1\u732B", L"Chubby Black Cat", L"Пухлый чёрный кот");
     }
     return utf8ToWide(skin.name);
 }
@@ -1292,11 +1297,46 @@ void setHighResTimer(AppState& app, bool enable) {
     }
 }
 
-/// Wakes an idle/sleeping frame loop promptly on input without breaking the 60 Hz frame cap
+double monitorRefreshHz(HWND hwnd) {
+    HMONITOR hm = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
+    if (hm) {
+        MONITORINFOEXW mi = {};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hm, &mi)) {
+            DEVMODEW dm = {};
+            dm.dmSize = sizeof(dm);
+            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+                dm.dmDisplayFrequency >= 30 && dm.dmDisplayFrequency <= 360) {
+                return (double)dm.dmDisplayFrequency;
+            }
+        }
+    }
+    return 60.0;
+}
+
+double activeDragFrameInterval(AppState& app, double now) {
+    if (now - app.dragRefreshCheckTime >= 0.25) {
+        app.dragRefreshCheckTime = now;
+        app.dragRefreshHz = monitorRefreshHz(app.hwnd);
+    }
+    double hz = std::clamp(app.dragRefreshHz, 60.0, 240.0);
+    int divisor = 1;
+    // Choose the fastest integer divisor of the active monitor's refresh rate that fits
+    // the measured GDI+ draw time, eliminating beat-frequency judder (e.g. 60 Hz on 75/165 Hz).
+    while (hz / (double)(divisor + 1) >= 50.0 && (app.dragDrawSec * 1.25) > ((double)divisor / hz)) {
+        ++divisor;
+    }
+    return (double)divisor / hz;
+}
+
+/// Wakes an idle/sleeping frame loop promptly on input without breaking the active frame cap
 /// (preventing 125-8000 Hz mouse WM_INPUT floods from starving the UI thread during dragging).
 void wakeFrameLoop(AppState& app) {
     double now = nowSeconds();
-    double earliest = (app.lastRenderTime > 0.0) ? std::max(now, app.lastRenderTime + FRAME_INTERVAL) : now;
+    double minInterval = (app.isDragging && app.settings.obsCaptureMode != 2)
+        ? activeDragFrameInterval(app, now)
+        : FRAME_INTERVAL;
+    double earliest = (app.lastRenderTime > 0.0) ? std::max(now, app.lastRenderTime + minInterval) : now;
     app.nextFrameTime = std::min(app.nextFrameTime, earliest);
 }
 
@@ -1839,6 +1879,7 @@ void applyOBSMode(AppState& app) {
 // MARK: - Skins (built-in coats + imported .kurocat files)
 
 const SkinSpec& activeSkin(const AppState& app) {
+    if (app.settings.customSkin == "builtin:chubbyBlack") return builtInChubbyBlackSkin();
     if (!app.settings.customSkin.empty())
         if (const SkinSpec* s = app.skins.find(app.settings.customSkin)) return *s;
     return builtInSkin(app.settings.coatTheme);
@@ -2786,24 +2827,25 @@ void rebuildCombosAndSync(AppState& app) {
     const int lang = app.settings.language;
     auto tr = [&](const wchar_t* zh, const wchar_t* eng, const wchar_t* ru) -> const wchar_t* { return pickLang(lang, zh, eng, ru); };
 
-    // Coat / Skin combo (6 built-in + imported)
+    // Coat / Skin combo (7 built-in + imported)
     HWND coatCb = GetDlgItem(hwnd, ID_COAT_COMBO);
     if (coatCb) {
         SendMessageW(coatCb, CB_RESETCONTENT, 0, 0);
-        const wchar_t* builtins[6] = {
+        const wchar_t* builtins[7] = {
             tr(L"\u7ECF\u5178\u5C0F\u9ED1\u732B", L"Classic Black Cat", L"Классический чёрный кот"),
             tr(L"\u6316\u7164\u66B9\u7F57\u732B", L"Siamese Cat", L"Сиамский кот"),
             tr(L"\u7F8E\u77ED\u94F6\u864E\u6591", L"Silver Tabby Shorthair", L"Серебристый табби с белым"),
             tr(L"\u6A58\u767D\u732B", L"Orange & White Cat", L"Рыже-белый кот"),
             tr(L"\u5446\u732B", L"Dazed Cat", L"Растерянный кот"),
-            tr(L"\u72F8\u82B1\u732B", L"Tabby Cat", L"Полосатый кот")
+            tr(L"\u72F8\u82B1\u732B", L"Tabby Cat", L"Полосатый кот"),
+            tr(L"\u80D6\u561F\u561F\u772F\u773C\u9ED1\u732B", L"Chubby Black Cat", L"Пухлый чёрный кот")
         };
-        for (int i = 0; i < 6; ++i) SendMessageW(coatCb, CB_ADDSTRING, 0, (LPARAM)builtins[i]);
-        int sel = (int)app.settings.coatTheme;
+        for (int i = 0; i < 7; ++i) SendMessageW(coatCb, CB_ADDSTRING, 0, (LPARAM)builtins[i]);
+        int sel = (app.settings.customSkin == "builtin:chubbyBlack") ? 6 : (int)app.settings.coatTheme;
         for (size_t i = 0; i < app.skins.skins.size(); ++i) {
             SendMessageW(coatCb, CB_ADDSTRING, 0, (LPARAM)utf8ToWide(app.skins.displayName(app.skins.skins[i])).c_str());
             if (!app.settings.customSkin.empty() && app.skins.skins[i].id == app.settings.customSkin) {
-                sel = 6 + (int)i;
+                sel = 7 + (int)i;
             }
         }
         SendMessageW(coatCb, CB_SETCURSEL, (WPARAM)sel, 0);
@@ -3328,8 +3370,11 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                             case CatCoatTheme::Dazed:        app->settings.eyeTheme = EyeColorTheme::SoftAmber; break;
                             case CatCoatTheme::Tabby:        app->settings.eyeTheme = EyeColorTheme::OliveGold; break;
                         }
-                    } else if ((size_t)(sel - 6) < app->skins.skins.size()) {
-                        app->settings.customSkin = app->skins.skins[sel - 6].id;
+                    } else if (sel == 6) {
+                        app->settings.customSkin = "builtin:chubbyBlack";
+                        app->settings.eyeTheme = EyeColorTheme::NeonChartreuse;
+                    } else if ((size_t)(sel - 7) < app->skins.skins.size()) {
+                        app->settings.customSkin = app->skins.skins[sel - 7].id;
                     }
                     app->settings.saveToRegistry();
                     refreshDressingRoom(*app);
@@ -4336,7 +4381,8 @@ void showContextMenu(AppState& app, POINT screenPt) {
 
     // Quick Cat Skin switcher
     HMENU coatMenu = CreatePopupMenu();
-    bool customActive = app.skins.find(app.settings.customSkin) != nullptr;
+    bool chubbyBuiltInActive = (app.settings.customSkin == "builtin:chubbyBlack");
+    bool customActive = chubbyBuiltInActive || (app.skins.find(app.settings.customSkin) != nullptr);
     auto coatCheck = [&](CatCoatTheme c) -> UINT { return !customActive && app.settings.coatTheme == c ? MF_CHECKED : 0; };
     AppendMenuW(coatMenu, MF_STRING | coatCheck(CatCoatTheme::ClassicBlack), CMD_COAT_BLACK, tr(L"\u7ECF\u5178\u5C0F\u9ED1\u732B (\u539F\u7248)", L"Classic Black Cat", L"Классический чёрный кот"));
     AppendMenuW(coatMenu, MF_STRING | coatCheck(CatCoatTheme::Siamese), CMD_COAT_SIAMESE, tr(L"\u6316\u7164\u66B9\u7F57\u732B", L"Siamese Cat", L"Сиамский кот"));
@@ -4344,6 +4390,7 @@ void showContextMenu(AppState& app, POINT screenPt) {
     AppendMenuW(coatMenu, MF_STRING | coatCheck(CatCoatTheme::OrangeWhite), CMD_COAT_ORANGE_WHITE, tr(L"\u6A58\u767D\u732B", L"Orange & White Cat", L"Рыже-белый кот"));
     AppendMenuW(coatMenu, MF_STRING | coatCheck(CatCoatTheme::Dazed), CMD_COAT_DAZED, tr(L"\u5446\u732B", L"Dazed Cat", L"Растерянный кот"));
     AppendMenuW(coatMenu, MF_STRING | coatCheck(CatCoatTheme::Tabby), CMD_COAT_TABBY, tr(L"\u72F8\u82B1\u732B", L"Tabby Cat", L"Полосатый кот"));
+    AppendMenuW(coatMenu, MF_STRING | (chubbyBuiltInActive ? MF_CHECKED : 0), CMD_COAT_CHUBBY_BLACK, tr(L"\u80D6\u561F\u561F\u772F\u773C\u9ED1\u732B", L"Chubby Black Cat", L"Пухлый чёрный кот"));
     size_t listed = std::min<size_t>(app.skins.skins.size(), CMD_SKIN_RANGE);
     if (listed) AppendMenuW(coatMenu, MF_SEPARATOR, 0, nullptr);
     for (size_t i = 0; i < listed; ++i) {
@@ -4610,6 +4657,12 @@ void showContextMenu(AppState& app, POINT screenPt) {
             app.settings.customSkin.clear();
             app.settings.coatTheme = CatCoatTheme::Dazed;
             app.settings.eyeTheme = EyeColorTheme::SoftAmber;
+            app.settings.saveToRegistry();
+            break;
+        case CMD_COAT_CHUBBY_BLACK:
+            app.settings.overrideSkinIris = false;
+            app.settings.customSkin = "builtin:chubbyBlack";
+            app.settings.eyeTheme = EyeColorTheme::NeonChartreuse;
             app.settings.saveToRegistry();
             break;
         case CMD_EYE_SOFT_AMBER: app.settings.overrideSkinIris = true; app.settings.eyeTheme = EyeColorTheme::SoftAmber; app.settings.saveToRegistry(); break;
@@ -4900,7 +4953,9 @@ void tickAndRender(AppState& app) {
 
     const SkinSpec& curSkin = activeSkin(app);
     bool isClassicBuiltIn = (curSkin.id == "builtin:0" || curSkin.id == "builtin:1" || curSkin.id == "builtin:2" || curSkin.id == "builtin:3");
-    updateGamepad(app,now,dt,curSkin.supportsGamepad());
+    if (!app.isDragging) {
+        updateGamepad(app,now,dt,curSkin.supportsGamepad());
+    }
     app.physics.step(dt, wr, app.input, app.settings,
                      curSkin.typingStyle == SkinTypingStyle::Douni,
                      curSkin.renderStyle == SkinRenderStyle::Douni,
@@ -5059,6 +5114,7 @@ void tickAndRender(AppState& app) {
     app.ensureBuffer(w, h);
     if (!app.memDC || !app.dibBits) { app.forceRedraw = true; return; }
 
+    double drawStart = nowSeconds();
     Gdiplus::Bitmap bmp(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(app.dibBits));
     Gdiplus::Graphics g(&bmp);
     g.Clear(app.settings.obsCaptureMode == 2 ? Gdiplus::Color(255, 0, 255, 0) : Gdiplus::Color(0, 0, 0, 0));
@@ -5072,6 +5128,27 @@ void tickAndRender(AppState& app) {
         app.ulwFailures = 0;
     } else {
         POINT ptDst = { wr.left, wr.top };
+        if (app.isDragging) {
+            // Re-sample the live hardware cursor right before DWM presentation so the window
+            // never snaps back to the 3-6 ms pre-render coordinate while dragging.
+            POINT cur = {};
+            GetCursorPos(&cur);
+            int nx = app.dragStartWinOrigin.x + (cur.x - app.dragStartCursor.x);
+            int ny = app.dragStartWinOrigin.y + (cur.y - app.dragStartCursor.y);
+            if (nx != app.dragLastWinOrigin.x || ny != app.dragLastWinOrigin.y) {
+                float stepDx = (float)(nx - app.dragLastWinOrigin.x);
+                float stepDy = (float)(ny - app.dragLastWinOrigin.y);
+                app.dragLastWinOrigin = { nx, ny };
+                float rad = -app.settings.rotationDeg * (3.14159265f / 180.0f);
+                float c = std::cos(rad), s = std::sin(rad);
+                float localDx = stepDx * c - stepDy * s;
+                float localDy = stepDx * s + stepDy * c;
+                app.physics.setDragging(app.settings.enableDragAnimation, app.settings.flipHorizontal ? -localDx : localDx, localDy);
+            }
+            ptDst = { nx, ny };
+            app.pendingDragX = nx;
+            app.pendingDragY = ny;
+        }
         SIZE szWnd = { w, h };
         POINT ptSrc = { 0, 0 };
         BLENDFUNCTION blend = {};
@@ -5084,12 +5161,22 @@ void tickAndRender(AppState& app) {
         ReleaseDC(nullptr, screenDC);
         if (presented) {
             app.ulwFailures = 0;
-            if (atomicDragMove) app.pendingDragMove = false;
-        } else if (++app.ulwFailures > 30) {
-            // Surface lost (typically after Win+L / display reconnect): rebuild the DIB next frame.
-            app.ulwFailures = 0;
-            app.destroyBuffer();
+            if (atomicDragMove || app.isDragging) app.pendingDragMove = false;
+        } else {
+            if (app.isDragging) {
+                setCatClientBounds(app, ptDst.x, ptDst.y, 0, 0, nullptr, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                app.pendingDragMove = false;
+            }
+            if (++app.ulwFailures > 30) {
+                // Surface lost (typically after Win+L / display reconnect): rebuild the DIB next frame.
+                app.ulwFailures = 0;
+                app.destroyBuffer();
+            }
         }
+    }
+    if (app.isDragging) {
+        double drawSec = std::clamp(nowSeconds() - drawStart, 0.0005, 0.05);
+        app.dragDrawSec = app.dragDrawSec * 0.75 + drawSec * 0.25;
     }
 }
 
@@ -5110,6 +5197,7 @@ double desiredFrameInterval(const AppState& app, double now) {
                   app.physics.scruffDizzyIntensity.value > 0.01f ||
                   app.physics.petHeadIntensity > 0.05f ||
                   app.physics.petBodyIntensity > 0.05f ||
+                  app.physics.isYawning_ ||
                   app.physics.yawnAmount > 0.01f ||
                   app.physics.isSkinSwapping();
     if (active) return FRAME_INTERVAL; // 60 Hz when active
@@ -5124,7 +5212,9 @@ double desiredFrameInterval(const AppState& app, double now) {
 void renderIfDue(AppState& app) {
     double now = nowSeconds();
     if (now < app.nextFrameTime) return;
-    double interval = desiredFrameInterval(app, now);
+    double interval = (app.isDragging && app.settings.obsCaptureMode != 2)
+        ? activeDragFrameInterval(app, now)
+        : desiredFrameInterval(app, now);
     setHighResTimer(app, interval <= (1.0 / 30.0) + 0.001);
     app.nextFrameTime = (now - app.nextFrameTime < interval) ? app.nextFrameTime + interval
                                                              : now + interval;
@@ -5257,6 +5347,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     }
                     app->handlingDpiChange = false;
                 }
+                app->dragRefreshHz = monitorRefreshHz(hwnd);
+                app->dragRefreshCheckTime = nowSeconds();
                 app->forceRedraw = true;
             }
             return 0;
@@ -5363,6 +5455,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
                 app->isDragging = true;
                 app->pendingDragMove = false;
+                app->dragRefreshHz = monitorRefreshHz(hwnd);
+                app->dragRefreshCheckTime = nowSeconds();
+                setHighResTimer(*app, true);
                 app->dragMouseButton = 1;
                 app->dragStartCursor = cur;
                 app->dragStartWinOrigin = { wr.left, wr.top };
@@ -5433,6 +5528,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     app->rButtonDown = false;
                     app->isDragging = true;
                     app->pendingDragMove = false;
+                    app->dragRefreshHz = monitorRefreshHz(hwnd);
+                    app->dragRefreshCheckTime = nowSeconds();
+                    setHighResTimer(*app, true);
                     app->dragMouseButton = 2;
                     app->dragStartCursor = app->rButtonDownCursor;
                     app->dragStartWinOrigin = { wr.left, wr.top };
@@ -6234,8 +6332,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         }
         if (!running) break;
         renderIfDue(app);
-        flushPendingDragMove(app);
-        housekeeping(app);
+        if (!app.isDragging || app.settings.obsCaptureMode == 2) {
+            flushPendingDragMove(app);
+        }
+        if (!app.isDragging) {
+            housekeeping(app);
+        }
     }
 
     setHighResTimer(app, false);

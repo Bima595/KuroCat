@@ -805,7 +805,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Quick Cat Skin switcher submenu
         let coatMenu = NSMenu()
         let library = SkinLibrary.shared
-        let customActive = library.skin(id: settings.customSkin) != nil
+        let chubbyBuiltInActive = (settings.customSkin == SkinSpec.chubbyBlackBuiltInId)
+        let customActive = chubbyBuiltInActive || (library.skin(id: settings.customSkin) != nil)
         for coat in CatCoatTheme.allCases {
             let coatTitle = coat.localizedName
             let item = NSMenuItem(title: coatTitle, action: #selector(selectCoatTheme(_:)), keyEquivalent: "")
@@ -814,6 +815,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.state = !customActive && settings.coatTheme == coat ? .on : .off
             coatMenu.addItem(item)
         }
+        let chubbyItem = NSMenuItem(title: SkinSpec.builtInChubbyBlack.localizedName, action: #selector(selectChubbyBlackBuiltIn), keyEquivalent: "")
+        chubbyItem.target = self
+        chubbyItem.state = chubbyBuiltInActive ? .on : .off
+        coatMenu.addItem(chubbyItem)
         if !library.skins.isEmpty {
             coatMenu.addItem(.separator())
             for skin in library.skins {
@@ -1635,6 +1640,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alert.addButton(withTitle: L("知道了", "OK", "Понятно"))
             runModalAlert(alert)
         }
+    }
+
+    @objc private func selectChubbyBlackBuiltIn() {
+        CatSettings.shared.overrideSkinIris = false
+        CatSettings.shared.customSkin = SkinSpec.chubbyBlackBuiltInId
+        CatSettings.shared.eyeTheme = .neonChartreuse
+        purgeSkinCachesIfNeeded()
+        wakeToActive(immediateRedraw: true)
+        dressingRoom?.refresh()
+        settingsWindow?.refresh()
     }
 
     @objc private func selectCustomSkin(_ sender: NSMenuItem) {

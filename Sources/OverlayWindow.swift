@@ -1820,11 +1820,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                     popup.addItem(withTitle: coat.localizedName)
                     skinIds.append("coat:\(coat.rawValue)")
                 }
+                popup.addItem(withTitle: SkinSpec.builtInChubbyBlack.localizedName)
+                skinIds.append("builtin:chubbyBlack")
                 for sk in SkinLibrary.shared.skins {
                     popup.addItem(withTitle: SkinLibrary.shared.displayName(for: sk))
                     skinIds.append("custom:\(sk.id)")
                 }
-                if !s.customSkin.isEmpty, let idx = skinIds.firstIndex(of: "custom:\(s.customSkin)") {
+                if s.customSkin == SkinSpec.chubbyBlackBuiltInId, let idx = skinIds.firstIndex(of: "builtin:chubbyBlack") {
+                    popup.selectItem(at: idx)
+                } else if !s.customSkin.isEmpty, let idx = skinIds.firstIndex(of: "custom:\(s.customSkin)") {
                     popup.selectItem(at: idx)
                 } else if let idx = skinIds.firstIndex(of: "coat:\(s.coatTheme.rawValue)") {
                     popup.selectItem(at: idx)
@@ -2247,7 +2251,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let idx = popup.indexOfSelectedItem
         guard idx >= 0 && idx < skinIds.count else { return }
         let token = skinIds[idx]
-        if token.hasPrefix("custom:") {
+        if token == "builtin:chubbyBlack" {
+            CatSettings.shared.overrideSkinIris = false
+            CatSettings.shared.customSkin = SkinSpec.chubbyBlackBuiltInId
+            CatSettings.shared.eyeTheme = .neonChartreuse
+            if let eIdx = EyeColorTheme.allCases.firstIndex(of: CatSettings.shared.eyeTheme) {
+                eyePopup?.selectItem(at: eIdx)
+            }
+        } else if token.hasPrefix("custom:") {
             CatSettings.shared.overrideSkinIris = false
             CatSettings.shared.customSkin = String(token.dropFirst(7))
         } else if token.hasPrefix("coat:"), let coat = CatCoatTheme(rawValue: String(token.dropFirst(5))) {
